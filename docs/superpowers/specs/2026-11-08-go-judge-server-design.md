@@ -266,6 +266,12 @@ read the other job's files through `/proc/<pid>/cmdline`, kill or trace its prog
   stray of theirs would keep the group access to the next job's directory on that slot), so a child that escaped the process
   group with `setsid` dies with the job. `RLIMIT_NPROC` is then per slot for runs; the compiler's and the checker's is shared
   by all slots (§14).
+- When the job ends or is cancelled, after that sweep and the job's cgroup, the server removes what the job created outside
+  its directories (`sandbox.CleanSlotIPC`): the System V shared memory segments, message queues and semaphore sets whose
+  creator uid or gid is the slot's (a segment keeps its memory charged until it is removed; the server is root without
+  `CAP_SYS_ADMIN`, so `ipcrm` removes each as its creator), and the `/dev/shm` and `/dev/mqueue` entries owned by the slot's
+  uid or gid. Two jobs running at the same time share the container's IPC namespace and `/dev/shm`, so an object one makes
+  readable to all can be read by the other while both run: accepted, like the shared uids above.
 - Output: the program's stderr goes to `/dev/null` for runs (it never affects the verdict, §4.3; compile and
   checker stderr are still captured). `N.out` is deleted as soon as the case is judged, so a job holds at most
   `pool × OUTPUT_FILE_CAP_BYTES` on `/work`. `OUTPUT_FILE_CAP_BYTES` defaults to 16 MiB and `Serve`
@@ -321,7 +327,7 @@ reap), releases the slot and the pool reservations, and removes the job dir.
 
 Temporary files: the server exports `TMPDIR=<job dir>/tmp` to every compile and run, and rewrites an env entry whose
 value is exactly `/tmp` (today `GOCACHE=/tmp` from `JudgeService.COMPILE_ENV`) to the job's tmp dir, so nothing a job
-writes outlives it. Exception for the Go build cache, which would otherwise rebuild the standard library on every
+writes outlives it (what it creates in `/dev/shm`, `/dev/mqueue` or as System V IPC is removed when the job ends, §5.1a). Exception for the Go build cache, which would otherwise rebuild the standard library on every
 compile: `GOCACHE` is rewritten to a sandbox-wide `/work/gocache` owned by `compiler`, warmed at start-up by compiling
 a hello-world, and trimmed (`go clean -cache` equivalent: delete and re-warm) when it exceeds `GOCACHE_CAP_BYTES`
 (default 128 MiB). The cap is soft: a trim is skipped while any Go compile or warm is in flight (every Go compile
@@ -342,8 +348,12 @@ never the server; load the seccomp filter; `execve` with the configured env plus
 
 Seccomp rules, ported from qduoj's Judger (`c_cpp`: allow-list incl. the file-open restriction to read-only except the
 job's own output files; `general`: deny-list of `socket`, `fork/clone/vfork`, `execve*` except the first, `kill`,
-`ptrace` and friends; `''`: none). `c_cpp_file_io`, `golang`, `node` exist in qduoj but no row uses them; they are
-included only if porting is cheap, otherwise an unknown rule is `INVALID_ARGUMENT`.
+`ptrace` and friends; `''`: no filter of its own). A row's rule `''` still runs its cases under `net` (added
+2026-11-13): default allow, every `socket()` fails with `EACCES` and io_uring with `ENOSYS`, so a program cannot reach the
+services its sandbox can (on k3s the run shares the worker's pod network: kube-dns, Kafka, MinIO) nor leak a test input
+through a DNS query. `EACCES` rather than a kill, because the JVM opens a socket on its security manager's first denied check,
+even for `System.exit`. A row cannot name `net`; compiles keep no filter. `c_cpp_file_io`, `golang`, `node` exist in qduoj
+but no row uses them; they are included only if porting is cheap, otherwise an unknown rule is `INVALID_ARGUMENT`.
 
 Process shape (decided during implementation, 2026-11-08): the Go server execs a small static C shim (`judge-runner`);
 the shim applies the limits above, then **forks** and execs the program, `wait4`s it and reports `ru_utime` (user time only,
@@ -362,7 +372,9 @@ by the per-slot uid sweep.
 
 Filter notes from the first full-language run (2026-11-08): under `general`, `socket(AF_UNIX)` returns `EACCES` instead
 of killing the process, because glibc's NSS probes the nscd socket when `HOME` is unset and Python 3 died before its
-first line; every other socket domain is still killed, and the container has no network anyway. Node.js cannot run
+first line; every other socket domain is still killed. (The compose sandbox has no route out, but its network reaches the
+worker and the other sandbox; on k3s the run shares the worker's pod network: the `net` rule above closes it for the
+unfiltered rows.) Node.js cannot run
 under an `RLIMIT_AS` of 2 × the limit (it hangs until real TLE), so `javascript` joins Java and Go in
 `JudgeService.MEMORY_CHECK_ONLY_LANGUAGES` when V11 re-enables it. submission-service appends `JUDGE_ENV`
 (`LANG`, `LANGUAGE`, `LC_ALL`) to every run env; the sandbox passes it through like any other entry.

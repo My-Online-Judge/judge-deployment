@@ -1113,8 +1113,10 @@ some local quirks worth recording:
 - **Seccomp, and what is not filtered (open item, sub-project 15).** The two filters (`c_cpp`: allow-list; `general`: deny-list) are ports of
   QingdaoU/Judger's, built into the sandbox's `judge-runner` shim; their provenance, the additions and what is not covered are in
   `judge-server/internal/sandbox/seccomp_rules.md`. `t_languages.seccomp_rule` is NULL for Java and `''` for Go, JavaScript and PHP
-  (`V2__seed_languages.sql`), which means no filter; C, C++ and Python run under `c_cpp`/`general`. What still bounds an unfiltered
-  submission: the shim's rlimits (CPU, real time, address space where the language allows it, output), the unprivileged per-slot run user (uid and
+  (`V2__seed_languages.sql`), which means no filter of their own; C, C++ and Python run under `c_cpp`/`general`. Since 2026-11-13
+  the sandbox runs the cases of those four under its `net` rule, which refuses every socket and io_uring and nothing else (on k3s
+  the run shares the worker's pod network, so without it a program could reach kube-dns, Kafka and MinIO). What still bounds an
+  unfiltered submission: the shim's rlimits (CPU, real time, address space where the language allows it, output), the unprivileged per-slot run user (uid and
   gid 12100-12107, one per job slot), the container's `cap_drop`/`no-new-privileges`/read-only root/`pids_limit`, and `sandbox-net` (no
   route out). Two jobs on one sandbox are kept apart by their slot's user, their job directories (closed to the other slots) and the uid sweep
   after every run (design spec 5.1a); the compiler (12001) and checker (12003) users are shared by the slots and run only trusted tools. It does
