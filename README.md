@@ -115,8 +115,8 @@ scripts/local-stack.sh down [--volumes]   # stop; --volumes also deletes the dat
 ```
 
 Then `https://localhost` is the portal and the API. Trust `pki/out/ca/ca.crt` in the browser (or accept the warning); the root
-admin is `admin` with the password the identity V2 migration seeds, `Admin@12345` (change it, then put it in `.env` as
-`OJ_ADMIN_PASSWORD` for `smoke`).
+admin is `admin` with the password `local-stack.sh env` generated as `OJ_ADMIN_PASSWORD` in `.env.identity` (identity-service
+sets it at its first start; `smoke` logs in with it).
 
 What is different from the server stack:
 
@@ -845,13 +845,17 @@ Run never behind Submit.
 
 ### Root admin password
 
-identity's V2 migration seeds the root admin `admin` with a published default password, and the `DefaultAdminPassword`
-alert (gauge `oj_identity_default_admin_password`) fires until it is changed. On this host it was changed on
-2026-10-21 and the new one is `OJ_ADMIN_PASSWORD` in `.env` (0600, in the restic backup with the other secrets; compose
-does not read it). Read it without printing it, for example for the seed loader:
-`OJ_PASSWORD=$(grep '^OJ_ADMIN_PASSWORD=' .env | cut -d= -f2-) python3 seed/problems/load.py`. To change it again:
-`PUT /api/v1/users/me/password` as the admin (`currentPassword`, `newPassword`; every admin session ends), then update
-`.env`. The bench stack seeds its own throwaway identity-db and keeps the default (`BENCH_ADMIN_PASSWORD` overrides it).
+identity's V2 migration seeds the root admin `admin` with a published default password. While admin still has it,
+identity-service replaces it at startup with `OJ_ADMIN_PASSWORD` from `.env.identity`, and refuses to start when that is
+empty, the seed itself, or shorter than 8 characters without a letter and a digit (oj-identity-service README "Root
+admin password"). The `DefaultAdminPassword` alert (gauge `oj_identity_default_admin_password`) stays as a second line.
+On this host the password was changed on 2026-10-21 and kept in `.env` as `OJ_ADMIN_PASSWORD`: move that line to
+`.env.identity` (0600, in the restic backup with the other secrets; it reaches the K3s Secret `env-identity` and Vault
+with the rest of the file). Read it without printing it, for example for the seed loader:
+`OJ_PASSWORD=$(grep '^OJ_ADMIN_PASSWORD=' .env.identity | cut -d= -f2-) python3 seed/problems/load.py`. To change it
+again: `PUT /api/v1/users/me/password` as the admin (`currentPassword`, `newPassword`; every admin session ends), then
+update `.env.identity`. The bench stack seeds its own throwaway identity-db, whose admin gets the same `OJ_ADMIN_PASSWORD`
+(`bench/seed.sh` passes it to k6; `BENCH_ADMIN_PASSWORD` overrides it).
 
 ### Overload and verdict-correctness knobs (sub-project 11)
 

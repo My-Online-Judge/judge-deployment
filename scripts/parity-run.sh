@@ -31,7 +31,7 @@
 #
 # Environment: OJ_PARITY_BASE (default https://localhost), OJ_PARITY_CA (default pki/out/ca/ca.crt),
 # OJ_PARITY_CORPUS (default ../judge-server/testdata/corpus), OJ_PARITY_EXCEPTIONS (default scripts/parity-exceptions.txt),
-# OJ_ADMIN_PASSWORD (default: .env, else the seeded admin password), OJ_PARITY_COOLDOWN (seconds between two submissions of
+# OJ_ADMIN_PASSWORD (default: .env.identity), OJ_PARITY_COOLDOWN (seconds between two submissions of
 # one user, default 10.5: SUBMISSION_COOLDOWN_SECONDS of submission-service is 10), OJ_PARITY_POLL (seconds between two polls of a
 # verdict, default 0.5).
 set -euo pipefail
@@ -42,8 +42,8 @@ export OJ_PARITY_CA=${OJ_PARITY_CA:-$dep/pki/out/ca/ca.crt}
 export OJ_PARITY_CORPUS=${OJ_PARITY_CORPUS:-$(dirname "$dep")/judge-server/testdata/corpus}
 export OJ_PARITY_EXCEPTIONS=${OJ_PARITY_EXCEPTIONS:-$dep/scripts/parity-exceptions.txt}
 if [[ -z ${OJ_ADMIN_PASSWORD:-} ]]; then
-  OJ_ADMIN_PASSWORD=$(grep '^OJ_ADMIN_PASSWORD=' "$dep/.env" 2> /dev/null | cut -d= -f2- || true)
-  export OJ_ADMIN_PASSWORD=${OJ_ADMIN_PASSWORD:-Admin@12345}   # the root admin identity's V2 migration seeds it
+  OJ_ADMIN_PASSWORD=$(grep '^OJ_ADMIN_PASSWORD=' "$dep/.env.identity" 2> /dev/null | cut -d= -f2- || true)
+  export OJ_ADMIN_PASSWORD   # may be empty: main() refuses then, after the flags are checked
 fi
 
 command -v python3 > /dev/null || { echo "parity-run.sh: python3 is not installed" >&2; exit 2; }
@@ -52,7 +52,7 @@ import argparse, http.cookiejar, io, json, os, queue, secrets, ssl, statistics, 
 
 BASE, CA = os.environ["OJ_PARITY_BASE"], os.environ["OJ_PARITY_CA"]
 CORPUS, EXCEPTIONS = os.environ["OJ_PARITY_CORPUS"], os.environ["OJ_PARITY_EXCEPTIONS"]
-ADMIN_PASSWORD = os.environ["OJ_ADMIN_PASSWORD"]
+ADMIN_PASSWORD = os.environ.get("OJ_ADMIN_PASSWORD", "")
 COOLDOWN = float(os.environ.get("OJ_PARITY_COOLDOWN", "10.5"))
 POLL = float(os.environ.get("OJ_PARITY_POLL", "0.5"))
 USERS = 8
@@ -418,6 +418,8 @@ def main():
     code, _, _ = admin.call("GET", "/api/v1/languages")
     if code != 200:
         die(f"the gateway at {BASE} does not answer (HTTP {code}): is the stack up?")
+    if not ADMIN_PASSWORD:
+        die("no OJ_ADMIN_PASSWORD in the environment or .env.identity (identity-service sets the root admin's password from it)")
     admin.login("admin", ADMIN_PASSWORD)
     slugs = ["parity-sum-20"] if (args.latency or args.latency_worst) else ["parity-sum-128", "parity-sum-java", "parity-checker"]
     for slug in slugs:
