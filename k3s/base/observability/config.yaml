@@ -576,7 +576,7 @@ data:
         telegram_configs:
           - bot_token_file: /tmp/telegram_bot_token
             chat_id: $ALERT_TELEGRAM_CHAT_ID
-            parse_mode: ''
+            parse_mode: HTML
             send_resolved: true
             message: '{{ template \"oj.telegram\" . }}'"
       r=telegram
@@ -595,8 +595,23 @@ data:
     echo "alertmanager receiver: $r"
     exec /bin/alertmanager --config.file=/tmp/alertmanager.yml --storage.path=/alertmanager --cluster.listen-address=
   telegram.tmpl: |
-    {{ define "oj.telegram" }}{{ range .Alerts }}[{{ .Status | toUpper }}] {{ .Labels.alertname }} ({{ .Labels.severity }}): {{ .Annotations.summary }}
-    {{ end }}{{ end }}
+    {{ define "oj.telegram.time" }}{{ (tz "Asia/Ho_Chi_Minh" .).Format "15:04:05 02/01/2006" }}{{ end }}
+
+    {{ define "oj.telegram" }}{{ with .Alerts.Firing }}{{ $first := index . 0 }}{{ if eq $first.Labels.severity "critical" }}🔴{{ else }}🟠{{ end }} <b>{{ $first.Labels.severity | toUpper }} | {{ $first.Labels.alertname }}</b>{{ if gt (len .) 1 }} ({{ len . }} alerts){{ end }}
+    {{ range $i, $a := . }}{{ if lt $i 5 }}
+    <b>{{ .Annotations.summary }}</b>
+    {{ .Annotations.description }}
+    <i>Started: {{ template "oj.telegram.time" .StartsAt }}</i>
+    {{ end }}{{ end }}{{ if gt (len .) 5 }}
+    Showing 5 of {{ len . }}. See Alertmanager for the rest.
+    {{ end }}{{ end }}{{ with .Alerts.Resolved }}{{ $first := index . 0 }}
+    🟢 <b>RESOLVED | {{ $first.Labels.alertname }}</b>{{ if gt (len .) 1 }} ({{ len . }} alerts){{ end }}
+    {{ range $i, $a := . }}{{ if lt $i 5 }}
+    {{ .Annotations.summary }}
+    <i>Ended: {{ template "oj.telegram.time" .EndsAt }}, after {{ .EndsAt.Sub .StartsAt | humanizeDuration }}</i>
+    {{ end }}{{ end }}{{ if gt (len .) 5 }}
+    Showing 5 of {{ len . }}. See Alertmanager for the rest.
+    {{ end }}{{ end }}{{ end }}
 ---
 apiVersion: v1
 kind: ConfigMap

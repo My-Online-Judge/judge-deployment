@@ -511,8 +511,10 @@ still-firing alert every 4 h.
   `ALERT_TELEGRAM_BOT_TOKEN` (from @BotFather) and `ALERT_TELEGRAM_CHAT_ID` (an integer; a group's starts with `-`;
   the bot must be a member). With either unset, alerts only show in the UI. `alertmanager/render.sh` renders the config
   at container start and prints only `alertmanager receiver: telegram` or `ui-only`; the token goes to a 0600 file in
-  the container's `/tmp`, so it is not in `docker compose config` output beyond the environment passthrough. Each
-  message is `[FIRING] <alertname> (<severity>): <summary>` (`alertmanager/telegram.tmpl`); resolved alerts are sent too.
+  the container's `/tmp`, so it is not in `docker compose config` output beyond the environment passthrough. A message
+  (`alertmanager/telegram.tmpl`, HTML) opens with the severity and alert name (red critical, orange warning, green resolved), then gives
+  each alert's summary, description and start in Vietnam time; a resolved one says when it ended and how long it lasted. It shows at most
+  five firing and five resolved alerts: over 4096 characters Alertmanager sends an error text instead of the alert.
 - **Run lane:** `RunWorkerDown` (warning) fires when no `run-worker` replica answers its scrape for 15 s — Run answers
   504 meanwhile, Submit is unaffected (see "Run lane (custom test cases)").
 - **Outbox:** `OutboxBacklogStale` (critical) means rows are not reaching Kafka; `OutboxDeadRow` (warning) means the relay gave

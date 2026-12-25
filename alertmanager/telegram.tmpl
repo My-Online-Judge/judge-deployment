@@ -1,2 +1,17 @@
-{{ define "oj.telegram" }}{{ range .Alerts }}[{{ .Status | toUpper }}] {{ .Labels.alertname }} ({{ .Labels.severity }}): {{ .Annotations.summary }}
-{{ end }}{{ end }}
+{{ define "oj.telegram.time" }}{{ (tz "Asia/Ho_Chi_Minh" .).Format "15:04:05 02/01/2006" }}{{ end }}
+
+{{ define "oj.telegram" }}{{ with .Alerts.Firing }}{{ $first := index . 0 }}{{ if eq $first.Labels.severity "critical" }}🔴{{ else }}🟠{{ end }} <b>{{ $first.Labels.severity | toUpper }} | {{ $first.Labels.alertname }}</b>{{ if gt (len .) 1 }} ({{ len . }} alerts){{ end }}
+{{ range $i, $a := . }}{{ if lt $i 5 }}
+<b>{{ .Annotations.summary }}</b>
+{{ .Annotations.description }}
+<i>Started: {{ template "oj.telegram.time" .StartsAt }}</i>
+{{ end }}{{ end }}{{ if gt (len .) 5 }}
+Showing 5 of {{ len . }}. See Alertmanager for the rest.
+{{ end }}{{ end }}{{ with .Alerts.Resolved }}{{ $first := index . 0 }}
+🟢 <b>RESOLVED | {{ $first.Labels.alertname }}</b>{{ if gt (len .) 1 }} ({{ len . }} alerts){{ end }}
+{{ range $i, $a := . }}{{ if lt $i 5 }}
+{{ .Annotations.summary }}
+<i>Ended: {{ template "oj.telegram.time" .EndsAt }}, after {{ .EndsAt.Sub .StartsAt | humanizeDuration }}</i>
+{{ end }}{{ end }}{{ if gt (len .) 5 }}
+Showing 5 of {{ len . }}. See Alertmanager for the rest.
+{{ end }}{{ end }}{{ end }}

@@ -48,10 +48,44 @@ if grep -q '^alertmanager receiver: ui-only$' <<< "$out" && ! grep -q 'bot_token
 out=$(run_render badid "ALERT_TELEGRAM_BOT_TOKEN=$token" ALERT_TELEGRAM_CHAT_ID=abc)
 if grep -q 'ALERT_TELEGRAM_CHAT_ID must be an integer' <<< "$out" && grep -q -- '--- rc=1' <<< "$out" && ! grep -qF "$token" <<< "$out"; then ok "a non-integer chat id is refused with exit 1"; else bad "a non-integer chat id is refused with exit 1"; fi
 
-for k in .Labels.alertname .Labels.severity .Annotations.summary .Status; do
-  if grep -qF "$k" alertmanager/telegram.tmpl; then ok "telegram.tmpl uses $k"; else bad "telegram.tmpl uses $k"; fi
-done
-grep -q 'define "oj.telegram"' alertmanager/telegram.tmpl && ok "telegram.tmpl defines oj.telegram" || bad "telegram.tmpl defines oj.telegram"
+# The message (telegram.tmpl), rendered by amtool as the Telegram notifier does (parse_mode HTML). Alertmanager replaces an HTML message
+# over 4096 characters with an error text and the alert is lost, so the longest one alerts.yml can produce must fit.
+grep -q "parse_mode: HTML" <<< "$cfg" && ok "the receiver sends HTML" || bad "the receiver sends HTML"
+data=$(mktemp -d); trap 'rm -rf "$data"' EXIT; chmod 755 "$data"
+python3 - "$data" <<'PY'
+import json, sys, yaml
+def alert(status, summary, description="Check it.", severity="critical", **labels):
+    return {"status": status, "labels": {"alertname": "Demo", "severity": severity, **labels}, "annotations": {"summary": summary, "description": description},
+            "startsAt": "2026-01-02T03:04:05Z", "endsAt": "2026-01-02T04:05:45Z" if status == "resolved" else "0001-01-01T00:00:00Z"}
+texts = [r["annotations"] for g in yaml.safe_load(open("alerts.yml"))["groups"] for r in g["rules"] if "alert" in r]
+longest = [max((t[k] for t in texts), key=len) for k in ("summary", "description")]
+cases = {"firing": [alert("firing", "It is down", "Look at <a> & \"b\".")], "warning": [alert("firing", "It is slow", severity="warning")],
+         "resolved": [alert("resolved", "It is down")], "mixed": [alert("firing", "a is down"), alert("resolved", "b is down")],
+         "longest": [alert(s, longest[0], longest[1], i=str(i)) for s in ("firing", "resolved") for i in range(12)]}
+for name, alerts in cases.items():
+    json.dump({"receiver": "telegram", "status": "firing", "alerts": alerts}, open(f"{sys.argv[1]}/{name}.json", "w"))
+PY
+chmod 644 "$data"/*.json
+docker run --rm --network none -v "$PWD/alertmanager:/t:ro" -v "$data:/d:ro" --entrypoint sh "$img" -c 'for f in /d/*.json; do echo "=== $(basename "$f" .json)"
+  amtool template render --template.glob="/t/*.tmpl" --template.type=html --template.text="{{ template \"oj.telegram\" . }}" --template.data="$f" 2>&1; done' > "$data/out"
+python3 - "$data/out" <<'PY' || fail=1
+import re, sys
+out = {p.split("\n", 1)[0]: p.split("\n", 1)[1].strip() for p in re.split(r"^=== ", open(sys.argv[1]).read(), flags=re.M)[1:]}
+failed = False
+def check(name, cond, m):
+    global failed
+    failed |= not cond
+    print(f"ok   {m}" if cond else f"FAIL {m}: {out.get(name, '')[:400]!r}")
+f, w, r, m, l = (out[n] for n in ("firing", "warning", "resolved", "mixed", "longest"))
+check("firing", f.startswith("🔴 <b>CRITICAL | Demo</b>") and "<b>It is down</b>" in f and "10:04:05 02/01/2026" in f, "firing: severity, name, summary and the start in Vietnam time")
+check("firing", "Look at &lt;a&gt; &amp; &#34;b&#34;." in f, "firing: the description is there, with HTML characters escaped")
+check("warning", w.startswith("🟠 <b>WARNING | Demo</b>"), "a warning is marked apart from a critical alert")
+check("resolved", r.startswith("🟢 <b>RESOLVED | Demo</b>") and "It is down" in r and "11:05:45 02/01/2026, after 1h 1m 40s" in r, "resolved: the end and how long it lasted")
+check("mixed", 0 <= m.find("🔴") < m.find("a is down") < m.find("🟢") < m.find("b is down"), "a group that is part firing, part resolved shows both, firing first")
+check("longest", l.count("Started:") == 5 and l.count("Ended:") == 5 and l.count("Showing 5 of 12.") == 2, "a large group shows 5 of each and says how many there are")
+check("longest", len(l) <= 4096, f"the longest texts of alerts.yml fit in one Telegram message ({len(l)} of 4096 characters)")
+sys.exit(failed)
+PY
 
 # Compose.
 if [[ -n ${OJ_ENV_DIR:-} ]]; then deploy_dir=$OJ_ENV_DIR
