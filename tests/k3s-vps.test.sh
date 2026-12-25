@@ -20,7 +20,7 @@ kubectl kustomize k3s/platform > "$tmp/platform.yaml" 2> "$tmp/err" || bad "plat
 docker --context "$ctx" run --rm -i "$yq" ea '[.]' -o=json < "$tmp/platform.yaml" > "$tmp/platform.json"
 
 python3 - "$tmp" <<'PY' || fail=1
-import json, sys
+import json, re, sys
 tmp = sys.argv[1]
 vps, stage1, platform = (json.load(open(f"{tmp}/{n}.json")) for n in ("vps", "vps-stage1", "platform"))
 failed = False
@@ -43,6 +43,7 @@ check(judge_side <= ids(vps), "vps has the judge pods and their scalers", str(ju
 check(not (judge_side & ids(stage1)), "vps-stage1 has none of them", str(judge_side & ids(stage1)))
 check(ids(vps) - ids(stage1) == judge_side & ids(vps), "vps-stage1 is vps and nothing else removed", str((ids(vps) - ids(stage1)) - judge_side))
 
+hsts = int(re.search(r'Strict-Transport-Security "max-age=(\d+)"', open("edge/Caddyfile").read()).group(1))
 # the public name, in the gateway, the certificate and the issuer
 for label, objs in (("vps", vps), ("vps-stage1", stage1)):
     gw = find(objs, "Deployment", "api-gateway")
@@ -57,6 +58,18 @@ for label, objs in (("vps", vps), ("vps-stage1", stage1)):
     check(acme.get("server") == "https://acme-v02.api.letsencrypt.org/directory" and acme.get("email") == host.get("ACME_EMAIL")
           and acme.get("privateKeySecretRef", {}).get("name") and acme.get("solvers", [{}])[0].get("http01", {}).get("ingress", {}).get("ingressClassName") == "traefik",
           f"{label}: the issuer letsencrypt (production ACME, HTTP-01 through Traefik) uses the ACME email", json.dumps(acme)[:200])
+
+    # default-deny covers cert-manager's temporary solver pod too: Traefik must reach it, or no certificate is ever issued
+    pol = (find(objs, "NetworkPolicy", "allow-to-acme-solver") or {}).get("spec", {})
+    check(pol.get("podSelector") == {"matchLabels": {"acme.cert-manager.io/http01-solver": "true"}} and pol.get("policyTypes") == ["Ingress"]
+          and pol.get("ingress") == [{"from": find(objs, "NetworkPolicy", "allow-to-api-gateway")["spec"]["ingress"][0]["from"], "ports": [{"port": 8089}]}],
+          f"{label}: Traefik, and nothing else, reaches the ACME solver pod on 8089", json.dumps(pol)[:200])
+    headers = find(objs, "Middleware", "security-headers")["spec"]["headers"]
+    check(headers.get("stsSeconds") == hsts and "contentSecurityPolicy" in headers, f"{label}: HSTS for {hsts} seconds, as Caddy sets it, beside the other security headers", str(headers.get("stsSeconds")))
+
+# 8 vCPU: the stack and the add-ons ask for about 2, each judge or run pod for 1.1, so five pods fit and a sixth would stay Pending
+ceilings = {n: find(vps, "ScaledObject", n)["spec"]["maxReplicaCount"] for n in ("judge", "run-judge")}
+check(ceilings == {"judge": 3, "run-judge": 2}, "vps: at most three judge pods and two run pods", str(ceilings))
 
 # Traefik keeps the client's address: the gateway bans and counts by it, and K3s's service load balancer would otherwise hide it
 cfg = find(platform, "HelmChartConfig", "traefik")

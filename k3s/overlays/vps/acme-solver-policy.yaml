@@ -1,0 +1,21 @@
+# Let's Encrypt checks the public name over port 80: cert-manager starts a temporary solver pod in this namespace for each challenge and
+# Traefik sends the request to it. Without this rule default-deny-ingress (base/network) refuses that request and no certificate is issued.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-to-acme-solver
+spec:
+  podSelector:
+    matchLabels:
+      acme.cert-manager.io/http01-solver: "true"
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: traefik
+      ports:
+        - port: 8089

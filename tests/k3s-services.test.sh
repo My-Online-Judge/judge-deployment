@@ -124,6 +124,13 @@ routes = [r for o in objs if o.get("kind") == "IngressRoute" for r in o["spec"][
 def to(service): return [r for r in routes if r["services"][0]["name"] == service]
 check(any("PathPrefix(`/api`)" in r["match"] for r in to("api-gateway")) and any("/api/v1/problems" in r["match"] for r in to("api-gateway"))
       and any(r["match"] == "PathPrefix(`/`)" for r in to("judge-portal")), "routes: /api and /api/v1/problems to the gateway, everything else to the portal")
+# `buffering` holds a response until it ends, so the verdict stream (SSE) passes no such middleware; every other API route keeps its limit
+def buffered(r): return any(m["name"] in limits for m in r.get("middlewares", []))
+stream = [r for r in to("api-gateway") if r["match"] == "Method(`GET`) && PathRegexp(`^/api/v1/submissions/[^/]+/stream$`)"]
+rest = [r for r in to("api-gateway") if r not in stream]
+check(len(stream) == 1 and not buffered(stream[0]) and [m["name"] for m in stream[0]["middlewares"]] == ["security-headers"]
+      and all(stream[0]["priority"] > r["priority"] for r in rest), "the verdict stream reaches the gateway unbuffered, before the other API routes", json.dumps(stream))
+check(len(rest) == 2 and all(buffered(r) for r in rest), "every other API route has a body limit", json.dumps(rest)[:200])
 backends = [r for r in routes if r["services"][0].get("kind") != "TraefikService"]
 check(backends and all(r["services"][0].get("scheme") == "https" and r["services"][0].get("serversTransport") for r in backends), "every route to a service reaches it over HTTPS with a ServersTransport")
 redirect = [r for r in routes if r["services"][0].get("kind") == "TraefikService"]
