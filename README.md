@@ -426,7 +426,7 @@ time on this host), then `docker compose up -d --no-build`. For CI's images, run
 - **The sandbox** is the Go `judge-server`, built locally by compose from `../judge-server` (`target: release`); `OJ_SANDBOX_TAG` pins
   its tag alone. `judge-server`'s own CI pushes `docker.io/thanhtuanle/judge-server:<commit sha>` and `:main` (amd64 and arm64) on every push
   to its `main`, once that repository has the secrets `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN` ([Go sandbox](#go-sandbox-sub-project-16)).
-  Until its `feat/go-judge-server` branch is merged to `main` and the secrets exist, that image is not on Docker Hub, and `docker compose pull`,
+  The Go server is on that `main`; until the secrets exist and a push has run, that image is not on Docker Hub, and `docker compose pull`,
   the K3s manifests and the `k3s-live` CI job cannot fetch it: build it from the sibling checkout, and `docker push` it by hand if a server or
   cluster has to pull it. Rolling back to the previous sandbox is in [Go sandbox](#go-sandbox-sub-project-16). Its image is about 1.7 GB on disk
   (435 MB compressed).

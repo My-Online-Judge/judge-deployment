@@ -77,11 +77,14 @@ generators, and Traefik's headers and body limits with `edge/Caddyfile`'s. Diffe
   sets for a container.
 - submission-service is replaced (`Recreate`), not rolled: its pending runs live in its memory.
 - Traefik is the edge. It presents the identity `edge` (CN=edge) to the gateway and the portal, as Caddy does; `http` redirects to
-  `https`; `/api/v1/problems` may carry 56 MiB, the rest of `/api` 1 MB. The browser-facing certificate is the Secret `edge-tls`:
-  `overlays/local` signs one for `localhost` with its throwaway CA; the server's is Let's Encrypt (Task 10).
+  `https`; `/api/v1/problems` may carry 56 MiB, the rest of `/api` 1 MB. The verdict stream (`GET /api/v1/submissions/{id}/stream`) has a
+  route of its own without a body limit, because Traefik's `buffering` middleware holds a response until it ends (measured on Traefik
+  3.6.13: every event arrived together when the stream closed). The browser-facing certificate is the Secret `edge-tls`:
+  `overlays/local` signs one for `localhost` with its throwaway CA; the server's is Let's Encrypt (Task 10). HSTS is set in `overlays/vps` only.
 - **NetworkPolicies**: ingress is denied unless a policy allows it (`network/policies.yaml`): each store is reached by its own
   service, the services by the gateway, the gateway and the portal by Traefik. The test fails when a Service port has no allow
-  rule (the actuators' 8081, for Prometheus, come with the observability task).
+  rule (the actuators' 8081, for Prometheus, come with the observability task). `overlays/vps` also lets Traefik reach cert-manager's
+  temporary HTTP-01 solver pod (8089), which the default deny would otherwise cut off from Let's Encrypt.
 - The consoles are not Services: `kubectl -n oj port-forward pod/minio-0 9001`, `kubectl -n oj port-forward deploy/jaeger 16686`.
 
 Locally the images are the ones `scripts/local-stack.sh build` made, loaded by `scripts/k3d-up.sh import`. Trust the local CA
@@ -118,8 +121,8 @@ compose's.
   that is released and measured on the server.
 - **Open item: the sandbox image is published only once `judge-server`'s CI is live.** `judge-server`'s CI pushes
   `docker.io/thanhtuanle/judge-server:main` and `:<commit sha>` (amd64 and arm64) on every push to its `main`, once that repository has the
-  secrets `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN`. Until its `feat/go-judge-server` branch is merged and the first such push has run, the image
-  does not exist: `base/judge/judge.yaml`, the vps overlay and the `k3s-live` CI job point at an image nobody has pushed. Until then, build it
+  secrets `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN`. The Go server is on that `main`; whether its first push with the secrets has run is not recorded here:
+  `docker manifest inspect docker.io/thanhtuanle/judge-server:main` tells. Without it, `base/judge/judge.yaml`, the vps overlay and the `k3s-live` CI job point at an image nobody has pushed: build it
   (`docker compose build judge-server`) and push it by hand (`docker push`) for the server, or load it into
   k3d with `scripts/k3d-up.sh import` (which imports every local `thanhtuanle/` image); `pin-images.sh <sha>` can only pin a sha that exists.
 - **What a pod cannot do that compose's `sandbox-net` did.** The containers of a pod share one network namespace, so the
@@ -178,7 +181,7 @@ the declared limits), without the volume with `required` (refuses to start) and 
 
 ## Autoscaling (`base/keda`, `platform/keda.yaml`)
 
-KEDA scales `judge` (1 to 4 pods) and `run-judge` (1 to 2) with the Kafka lag of their consumer groups: one more pod per 5 records
+KEDA scales `judge` (1 to 4 pods, 3 in `overlays/vps`) and `run-judge` (1 to 2) with the Kafka lag of their consumer groups: one more pod per 5 records
 waiting on `submission.requested` (per 3 on `run.requested`). Never to zero (the heartbeat relay and a warm sandbox need a pod). KEDA's
 `cooldownPeriod` only covers the step down to zero, so the five minutes a pod stays after the load is gone are the HPA's
 `scaleDown.stabilizationWindowSeconds: 300`. The Deployments set no `replicas`, so a later `kubectl apply` does not reset the count.
@@ -192,6 +195,9 @@ waiting on `submission.requested` (per 3 on `run.requested`). Never to zero (the
   measured: on the 10Gi k3d node that is about seven pods, so the six at most, four judge and two run, fit). The sandbox's request is half its
   1536Mi limit, so what the scheduler guarantees is not what a busy sandbox can use: six pods each at their limit would need about 9Gi on top
   of the 3.6Gi, and the kubelet would then OOM-kill by the limit, not leave the pod Pending. A real sizing waits for task 6.
+- **CPU requests run out first on a small server.** A judge or run pod asks for 1.1 CPU, the rest of the stack for about 1.6 and the
+  add-ons for about 0.4, so 8 vCPU fit five pods (7.5) and not six (8.6): `overlays/vps` caps `judge` at 3 beside the two run pods. Raise
+  it on a bigger server, to at most `(vCPU - 2) / 1.1` pods in total (arithmetic, not measured).
 - Trying it: `TRIGGER_SLOW` in a source makes the mock wait `MOCK_SLOW_SECONDS` seconds (default 3; an empty value means the default, a
   value that is not a number of seconds from 0 to 86400 stops the mock with exit status 2), so records published to
   `submission.requested` build a lag. `kafka-console-producer.sh` in `kafka-0` (the plaintext loopback listener) can publish copies of an
@@ -336,7 +342,8 @@ everything (all three databases and the bucket, replaced exactly), so nothing wr
 Task 10 has not been done. Rehearsed here: the whole data copy from the compose stack into k3d, the backup and the drill, the overlays
 render and have tests; Vault on a throwaway k3d cluster (the component, `vault.sh` init, unseal, configure and seed, all 13 Secrets written
 identical to `env-to-secrets.sh`'s, a rotation restarting the Deployment that reads it, sealed after a restart with the Secrets kept, the
-network policy refusing another pod of `oj`). Not rehearsed: Let's Encrypt (the HTTP-01 challenge crossing Traefik's port-80 redirect), an S3/B2 repository,
+network policy refusing another pod of `oj`). The path of an HTTP-01 request (Traefik's port 80, past the redirect, to a stand-in solver pod) was tried on a throwaway K3s v1.35.5:
+502 without `allow-to-acme-solver`, 200 with it. Not rehearsed: a certificate from Let's Encrypt itself, an S3/B2 repository,
 the client address behind ServiceLB on a real host, and the judge pods on the real sandbox (task 6).
 
 ## What cannot be done on a laptop

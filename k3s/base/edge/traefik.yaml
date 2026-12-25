@@ -68,6 +68,18 @@ spec:
   tls:
     secretName: edge-tls
   routes:
+    # The verdict stream (SSE). `buffering` holds a response until it ends, so this route has no body limit: it is a GET, and any other
+    # method on this path falls through to /api below. Caddy's counterpart is flush_interval -1.
+    - match: Method(`GET`) && PathRegexp(`^/api/v1/submissions/[^/]+/stream$`)
+      kind: Rule
+      priority: 40
+      middlewares:
+        - name: security-headers
+      services:
+        - name: api-gateway
+          port: 8000
+          scheme: https
+          serversTransport: to-api-gateway
     - match: PathPrefix(`/api/v1/problems`)
       kind: Rule
       priority: 30

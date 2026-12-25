@@ -5,7 +5,7 @@
 #   sudo systemctl daemon-reload && sudo systemctl start oj-judge.slice
 #   cat /sys/fs/cgroup/oj-judge.slice/cgroup.subtree_control      # must list cpu, memory and pids
 #
-# The limits here are the node's ceiling for all sandbox pods together, KEDA's largest count (judge 4, run-judge 2: six pods) times a pod's limits
+# The limits here are the node's ceiling for all sandbox pods together, KEDA's largest count in base/keda (judge 4, run-judge 2: six pods) times a pod's limits
 # (1.5 GiB, 2 CPUs, 1024 pids); the pods' own limits are what bound each of them. Delegate= hands the subtree to the pods (systemd enables the three
 # controllers for the slice's children and keeps its hands off what is inside); nothing runs in the slice itself.
 [Unit]

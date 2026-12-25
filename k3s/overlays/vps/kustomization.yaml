@@ -7,6 +7,7 @@ resources:
   - ../../base
   - edge-certificate.yaml
   - cluster-issuer.yaml
+  - acme-solver-policy.yaml
 # Per-job cgroups for the sandboxes (judge-server spec 14.4). It needs the node prepared first (k3s/README.md "Job cgroups": the slice, the admission
 # config); with CGROUP_MODE auto a node that is not prepared still runs the sandbox as before, but the pod will not start without the
 # slice directory (hostPath type Directory). Flip CGROUP_MODE to required in the component once a node is confirmed.
@@ -14,6 +15,19 @@ components:
   - ../../components/cgroup
   # the stack's Secrets from Vault instead of env-to-secrets.sh (k3s/README.md "Secrets in Vault"); vps-stage1 inherits it
   - ../../components/vault
+patches:
+  # HSTS as edge/Caddyfile sets it. Only here: browsers pin it per host, so on overlays/local it would force https on every localhost port
+  - target: {kind: Middleware, name: security-headers}
+    patch: |-
+      - op: add
+        path: /spec/headers/stsSeconds
+        value: 31536000
+  # an 8 vCPU server fits five judge and run pods by their CPU requests, not the base's six (k3s/README.md "Autoscaling")
+  - target: {kind: ScaledObject, name: judge}
+    patch: |-
+      - op: replace
+        path: /spec/maxReplicaCount
+        value: 3
 configMapGenerator:
   - name: public-host
     envs: [host.env]
