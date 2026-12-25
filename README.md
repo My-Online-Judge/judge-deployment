@@ -115,8 +115,8 @@ scripts/local-stack.sh down [--volumes]   # stop; --volumes also deletes the dat
 ```
 
 Then `https://localhost` is the portal and the API. Trust `pki/out/ca/ca.crt` in the browser (or accept the warning); the root
-admin is `admin` with the password the identity V2 migration seeds, `Admin@12345` (change it, then put it in `.env` as
-`OJ_ADMIN_PASSWORD` for `smoke`).
+admin is `admin` with the password `local-stack.sh env` generated as `OJ_ADMIN_PASSWORD` in `.env.identity` (identity-service
+sets it at its first start; `smoke` logs in with it).
 
 What is different from the server stack:
 
@@ -845,13 +845,17 @@ Run never behind Submit.
 
 ### Root admin password
 
-identity's V2 migration seeds the root admin `admin` with a published default password, and the `DefaultAdminPassword`
-alert (gauge `oj_identity_default_admin_password`) fires until it is changed. On this host it was changed on
-2026-10-21 and the new one is `OJ_ADMIN_PASSWORD` in `.env` (0600, in the restic backup with the other secrets; compose
-does not read it). Read it without printing it, for example for the seed loader:
-`OJ_PASSWORD=$(grep '^OJ_ADMIN_PASSWORD=' .env | cut -d= -f2-) python3 seed/problems/load.py`. To change it again:
-`PUT /api/v1/users/me/password` as the admin (`currentPassword`, `newPassword`; every admin session ends), then update
-`.env`. The bench stack seeds its own throwaway identity-db and keeps the default (`BENCH_ADMIN_PASSWORD` overrides it).
+identity's V2 migration seeds the root admin `admin` with a published default password. While admin still has it,
+identity-service replaces it at startup with `OJ_ADMIN_PASSWORD` from `.env.identity`, and refuses to start when that is
+empty, the seed itself, or shorter than 8 characters without a letter and a digit (oj-identity-service README "Root
+admin password"). The `DefaultAdminPassword` alert (gauge `oj_identity_default_admin_password`) stays as a second line.
+On this host the password was changed on 2026-10-21 and kept in `.env` as `OJ_ADMIN_PASSWORD`: move that line to
+`.env.identity` (0600, in the restic backup with the other secrets; it reaches the K3s Secret `env-identity` and Vault
+with the rest of the file). Read it without printing it, for example for the seed loader:
+`OJ_PASSWORD=$(grep '^OJ_ADMIN_PASSWORD=' .env.identity | cut -d= -f2-) python3 seed/problems/load.py`. To change it
+again: `PUT /api/v1/users/me/password` as the admin (`currentPassword`, `newPassword`; every admin session ends), then
+update `.env.identity`. The bench stack seeds its own throwaway identity-db, whose admin gets the same `OJ_ADMIN_PASSWORD`
+(`bench/seed.sh` passes it to k6; `BENCH_ADMIN_PASSWORD` overrides it).
 
 ### Overload and verdict-correctness knobs (sub-project 11)
 
@@ -861,7 +865,7 @@ Defaults are in the services; none of these needs setting. submission-service re
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `JUDGE_JUDGING_TIMEOUT` | `3m` | A JUDGING submission older than this is marked SYSTEM_ERROR (`Judging timed out`). Replaces `JUDGE_STUCK_TIMEOUT_MIN`. |
+| `JUDGE_JUDGING_TIMEOUT` | `6m` | A JUDGING submission older than this is marked SYSTEM_ERROR (`Judging timed out`). Keep it above judge-worker's `JUDGE_TIMEOUT_MAX_SECONDS` (300 s) plus the publish, or a slow judging still running loses its verdict; the worker restarts the clock when it fails over to another sandbox. Replaces `JUDGE_STUCK_TIMEOUT_MIN`. |
 | `JUDGE_PENDING_TIMEOUT` | `30m` | A PENDING submission whose judge request left the outbox longer ago than this is marked SYSTEM_ERROR (`Judging request lost`) — but only when no worker has started an *older* submission in the last `JUDGE_PENDING_PROGRESS_WINDOW`. A long queue drained in order is waiting, not lost; one that newer submissions overtook (its record was skipped) or nobody works on is failed. A request whose outbox row is dead (`OutboxDeadRow`) counts as not sent. |
 | `JUDGE_PENDING_PROGRESS_WINDOW` | `5m` | How far back the PENDING rule looks for a worker's start (`submission.started`) of an older submission before it believes a request was lost. After the last worker dies, queued submissions fail at most this long after the timeout. |
 | `JUDGE_MAX_QUEUE_DEPTH` | `500` (live: `200`) | PENDING + JUDGING submissions allowed at once; beyond it a submit gets 503 `QUEUE_FULL` with `Retry-After: 30` (counted in `oj_admission_refused_total`). A problem rejudge queues only as many of its newest submissions as there are free slots, and gets 503 only when there is none. |
@@ -1109,8 +1113,10 @@ some local quirks worth recording:
 - **Seccomp, and what is not filtered (open item, sub-project 15).** The two filters (`c_cpp`: allow-list; `general`: deny-list) are ports of
   QingdaoU/Judger's, built into the sandbox's `judge-runner` shim; their provenance, the additions and what is not covered are in
   `judge-server/internal/sandbox/seccomp_rules.md`. `t_languages.seccomp_rule` is NULL for Java and `''` for Go, JavaScript and PHP
-  (`V2__seed_languages.sql`), which means no filter; C, C++ and Python run under `c_cpp`/`general`. What still bounds an unfiltered
-  submission: the shim's rlimits (CPU, real time, address space where the language allows it, output), the unprivileged per-slot run user (uid and
+  (`V2__seed_languages.sql`), which means no filter of their own; C, C++ and Python run under `c_cpp`/`general`. Since 2026-11-13
+  the sandbox runs the cases of those four under its `net` rule, which refuses every socket and io_uring and nothing else (on k3s
+  the run shares the worker's pod network, so without it a program could reach kube-dns, Kafka and MinIO). What still bounds an
+  unfiltered submission: the shim's rlimits (CPU, real time, address space where the language allows it, output), the unprivileged per-slot run user (uid and
   gid 12100-12107, one per job slot), the container's `cap_drop`/`no-new-privileges`/read-only root/`pids_limit`, and `sandbox-net` (no
   route out). Two jobs on one sandbox are kept apart by their slot's user, their job directories (closed to the other slots) and the uid sweep
   after every run (design spec 5.1a); the compiler (12001) and checker (12003) users are shared by the slots and run only trusted tools. It does

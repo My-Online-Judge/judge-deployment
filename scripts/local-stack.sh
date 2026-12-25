@@ -87,7 +87,8 @@ else:
             if os.path.exists(f"{d}/{f}"):
                 os.remove(f"{d}/{f}")
         os.rmdir(d)
-make(".env.identity", [(r"^(POSTGRES_PASSWORD=).*$", db["identity"]), (r"^(DATABASE_PASSWORD=).*$", db["identity"])]
+make(".env.identity", [(r"^(POSTGRES_PASSWORD=).*$", db["identity"]), (r"^(DATABASE_PASSWORD=).*$", db["identity"]),
+                        (r"^(OJ_ADMIN_PASSWORD=).*$", rand())]
      + ([(r"^(JWT_RSA_PRIVATE_KEY=).*$", keys[0]), (r"^(JWT_RSA_PUBLIC_KEY=).*$", keys[1])] if keys else []))
 make(".env.problem", [(r"^(POSTGRES_PASSWORD=).*$", db["problem"]), (r"^(DATABASE_PASSWORD=).*$", db["problem"])])
 make(".env.submission", [(r"^(POSTGRES_PASSWORD=).*$", db["submission"]), (r"^(DATABASE_PASSWORD=).*$", db["submission"])])
@@ -246,8 +247,8 @@ cmd_smoke() {
   local base=${OJ_SMOKE_BASE:-https://localhost} tmp pass slug=smoke-a-plus-b id status i code
   tmp=$(mktemp -d)
   trap 'rm -rf "$tmp"' EXIT
-  pass=$(grep '^OJ_ADMIN_PASSWORD=' .env 2> /dev/null | cut -d= -f2- || true)
-  pass=${pass:-Admin@12345}   # the root admin identity's V2 migration seeds; change it, then set OJ_ADMIN_PASSWORD in .env
+  pass=$(grep '^OJ_ADMIN_PASSWORD=' .env.identity 2> /dev/null | cut -d= -f2- || true)
+  [[ -n $pass ]] || die "no OJ_ADMIN_PASSWORD in .env.identity (identity-service sets the root admin's password from it)"
   api() { curl -sS --cacert "$ca" -b "$tmp/jar" -c "$tmp/jar" "$@"; }
 
   code=$(curl -sS --cacert "$ca" "$base/api/v1/languages" -o "$tmp/langs" -w '%{http_code}')
