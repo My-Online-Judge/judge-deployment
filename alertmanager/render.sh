@@ -18,7 +18,7 @@ if [ -n "${ALERT_TELEGRAM_BOT_TOKEN:-}" ] && [ -n "${ALERT_TELEGRAM_CHAT_ID:-}" 
     telegram_configs:
       - bot_token_file: /tmp/telegram_bot_token
         chat_id: $ALERT_TELEGRAM_CHAT_ID
-        parse_mode: ''
+        parse_mode: HTML
         send_resolved: true
         message: '{{ template \"oj.telegram\" . }}'"
   r=telegram
