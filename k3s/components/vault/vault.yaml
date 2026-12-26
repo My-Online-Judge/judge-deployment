@@ -27,7 +27,7 @@ metadata:
   name: vault-config
 data:
   vault.hcl: |
-    ui            = false
+    ui            = true
     disable_mlock = true
     api_addr      = "https://vault.oj.svc.cluster.local:8200"
     cluster_addr  = "https://vault-0.vault-internal.oj.svc.cluster.local:8201"
@@ -135,6 +135,9 @@ spec:
               readOnly: true
             - name: data
               mountPath: /vault/data
+            # restoring a snapshot writes it to a temporary file first
+            - name: tmp
+              mountPath: /tmp
       volumes:
         - name: config
           configMap:
@@ -143,6 +146,9 @@ spec:
           secret:
             secretName: tls-vault
             defaultMode: 0440
+        - name: tmp
+          emptyDir:
+            sizeLimit: 256Mi
   volumeClaimTemplates:
     - metadata:
         name: data
@@ -182,7 +188,8 @@ spec:
     kind: Issuer
     name: oj-ca
 ---
-# Only the operator reaches Vault; the setup script uses `kubectl exec` (the apiserver, not the network). default-deny-ingress covers the rest.
+# Only the operator and the nightly backup reach Vault; the setup script uses `kubectl exec` and the owner's browser `kubectl port-forward` (the
+# apiserver, not the network). default-deny-ingress covers the rest.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -197,5 +204,8 @@ spec:
         - namespaceSelector:
             matchLabels:
               kubernetes.io/metadata.name: vault-secrets-operator-system
+        - podSelector:
+            matchLabels:
+              app: backup
       ports:
         - port: 8200

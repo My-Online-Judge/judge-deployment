@@ -10,3 +10,54 @@ resources:
   - vault.yaml
   - operator.yaml
   - secrets.yaml
+  - backup.yaml
+# The nightly backup (k3s/base/backup) also saves Vault: one more step before restic, k3s/backup/vault.sh, logging in with a token of the
+# ServiceAccount vault-backup that only this container mounts and only Vault accepts.
+patches:
+  - target: {kind: CronJob, name: backup}
+    patch: |-
+      - op: add
+        path: /spec/jobTemplate/spec/template/spec/serviceAccountName
+        value: vault-backup
+      - op: add
+        path: /spec/jobTemplate/spec/template/spec/volumes/-
+        value:
+          name: vault-token
+          projected:
+            defaultMode: 0440
+            sources:
+              - serviceAccountToken:
+                  audience: vault
+                  expirationSeconds: 3600
+                  path: token
+      - op: add
+        path: /spec/jobTemplate/spec/template/spec/initContainers/-
+        value:
+          name: vault
+          image: hashicorp/vault:2.2.2
+          command: [/bin/sh, /opt/oj/backup/vault.sh]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          resources:
+            requests:
+              cpu: 20m
+              memory: 64Mi
+            limits:
+              memory: 256Mi
+          volumeMounts:
+            - name: scripts
+              mountPath: /opt/oj/backup
+              readOnly: true
+            - name: tls
+              mountPath: /etc/oj/tls
+              readOnly: true
+            - name: vault-token
+              mountPath: /var/run/secrets/vault
+              readOnly: true
+            - name: staging
+              mountPath: /staging
+            - name: tmp
+              mountPath: /tmp

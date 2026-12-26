@@ -1,0 +1,7 @@
+# Who the nightly backup is to Vault: its role `backup` (k3s/scripts/vault.sh configure) may take a Raft snapshot and nothing else, so it cannot
+# read a secret; the snapshot is encrypted and opens only with the unseal key shares.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: vault-backup
+automountServiceAccountToken: false

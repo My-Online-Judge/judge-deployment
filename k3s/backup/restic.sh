@@ -4,7 +4,7 @@
 # their access keys): off the cluster's disk on the server. Without both it stops, so a night is never silently skipped.
 set -eu
 if [ -z "${RESTIC_REPOSITORY:-}" ] || [ -z "${RESTIC_PASSWORD:-}" ]; then
-  echo "RESTIC_REPOSITORY and RESTIC_PASSWORD are not set: put them in .env and run k3s/scripts/env-to-secrets.sh" >&2
+  echo "RESTIC_REPOSITORY and RESTIC_PASSWORD are not set: put them in Vault (kv/restic) or, without Vault, in .env and run k3s/scripts/env-to-secrets.sh" >&2
   exit 2
 fi
 export HOME=/tmp RESTIC_CACHE_DIR=/tmp/restic-cache
@@ -21,4 +21,8 @@ if ! restic cat config > /dev/null 2>&1; then
 fi
 restic backup --host oj /staging
 restic forget --host oj --keep-daily 7 --keep-weekly 4 --keep-monthly 6 --prune
+if [ -e /staging/vault.failed ]; then
+  echo "the databases and the test cases are saved, Vault is not: $(cat /staging/vault.failed)" >&2
+  exit 4
+fi
 echo "backup done"

@@ -2,8 +2,9 @@
 # Vault on K3s (docs/superpowers/specs/2026-11-12-vault-secrets-design.md): the server overlays (vps, vps-stage1) keep the stack's Secrets
 # in HashiCorp Vault and let the Vault Secrets Operator write them under the names the pods already read; the base and the local
 # overlay (k3d, CI) keep env-to-secrets.sh. Checks: the generated VaultStaticSecrets match the one Secret table and the workloads that read
-# each Secret, Vault's pod and certificate are hardened like the data layer's, only the operator can reach Vault, and k3s/scripts/vault.sh
-# never puts a token or a value on a command line, stops at the first failure and gives the operator a read-only policy. Prints descriptions.
+# each Secret, Vault's pod and certificate are hardened like the data layer's, only the operator and the nightly backup can reach Vault, and
+# k3s/scripts/vault.sh never puts a token, a password or a value on a command line, never overwrites a secret Vault has, stops at the first failure
+# and gives the operator, the backup and the owner only the rights each needs. Prints descriptions.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 yq=mikefarah/yq:4.44.3
@@ -67,6 +68,7 @@ for label, objs in (("vps", vps), ("vps-stage1", stage1)):
           f"{label}: RuntimeDefault seccomp, no privilege escalation, every capability dropped (none added back, IPC_LOCK included: Pod Security baseline), non-root")
     check(pod.get("enableServiceLinks") is False and pod.get("serviceAccountName") == "vault", f"{label}: no service links, its own ServiceAccount")
     check(sts["spec"].get("volumeClaimTemplates"), f"{label}: Vault's data (the Raft store) is on a claim")
+    check(csc.get("readOnlyRootFilesystem") is True and any(m["mountPath"] == "/tmp" for m in c["volumeMounts"]), f"{label}: a read-only root with a writable /tmp (Vault needs it to restore a snapshot)")
     check("tls-vault" in pod_refs(pod), f"{label}: Vault serves with the certificate in tls-vault")
     probe = c.get("readinessProbe", {}).get("httpGet", {})
     check(probe.get("scheme") == "HTTPS" and probe.get("path", "").startswith("/v1/sys/health"), f"{label}: Vault is Ready only when it is unsealed (a sealed Vault shows as 0/1 in kubectl get pods)", json.dumps(probe))
@@ -74,6 +76,7 @@ for label, objs in (("vps", vps), ("vps-stage1", stage1)):
     cfg = (find(objs, "ConfigMap", "vault-config") or {}).get("data", {}).get("vault.hcl", "")
     check('storage "raft"' in cfg and "disable_mlock = true" in cfg and "tls_cert_file" in cfg and "tls_key_file" in cfg and "tls_disable" not in cfg,
           f"{label}: Raft storage, TLS on the listener (never tls_disable), mlock off (no IPC_LOCK)")
+    check(re.search(r"^ui\s*=\s*true$", cfg, re.M), f"{label}: the web UI is on")
 
     cert = find(objs, "Certificate", "vault")
     sans = set((cert or {}).get("spec", {}).get("dnsNames", []))
@@ -92,8 +95,21 @@ for label, objs in (("vps", vps), ("vps-stage1", stage1)):
     np = find(objs, "NetworkPolicy", "allow-to-vault")
     ing = (np or {}).get("spec", {}).get("ingress", [])
     check(np and np["spec"]["podSelector"]["matchLabels"] == {"app": "vault"} and len(ing) == 1 and [p["port"] for p in ing[0]["ports"]] == [8200]
-          and [f["namespaceSelector"]["matchLabels"] for f in ing[0]["from"]] == [{"kubernetes.io/metadata.name": "vault-secrets-operator-system"}],
-          f"{label}: only the operator's namespace reaches Vault, on 8200 (default-deny covers everything else)")
+          and ing[0]["from"] == [{"namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "vault-secrets-operator-system"}}}, {"podSelector": {"matchLabels": {"app": "backup"}}}],
+          f"{label}: only the operator's namespace and the backup pod reach Vault, on 8200 (default-deny covers everything else)")
+
+    # the nightly backup saves Vault too
+    bp = (find(objs, "CronJob", "backup") or {}).get("spec", {}).get("jobTemplate", {}).get("spec", {}).get("template", {}).get("spec", {})
+    steps = {s["name"]: s for s in bp.get("initContainers", []) + bp.get("containers", [])}
+    check(list(steps) == ["dump", "mirror", "vault", "restic"], f"{label}: the backup takes Vault's snapshot after the dumps and before restic", str(list(steps)))
+    vs = steps.get("vault", {})
+    check(vs.get("image") == c["image"] and vs.get("command") == ["/bin/sh", "/opt/oj/backup/vault.sh"], f"{label}: the vault step runs k3s/backup/vault.sh in Vault's own image", str(vs.get("image")))
+    check(vs.get("securityContext") == steps["dump"]["securityContext"] and vs.get("resources", {}).get("limits", {}).get("memory"), f"{label}: the vault step is hardened like the others")
+    tok = next((v for v in bp.get("volumes", []) if v["name"] == "vault-token"), {}).get("projected", {}).get("sources", [])
+    holders = [n for n, s in steps.items() if any(m["name"] == "vault-token" for m in s["volumeMounts"])]
+    check(len(tok) == 1 and tok[0].get("serviceAccountToken", {}).get("audience") == "vault" and holders == ["vault"] and bp.get("serviceAccountName") == "vault-backup"
+          and bp.get("automountServiceAccountToken") is False and find(objs, "ServiceAccount", "vault-backup"),
+          f"{label}: it logs in as ServiceAccount vault-backup with a token only Vault accepts and only that step holds", f"{tok} {holders}")
 
     conn, auth = find(objs, "VaultConnection", "vault"), find(objs, "VaultAuth", "vault")
     check(conn and conn["spec"]["address"] == "https://vault.oj.svc.cluster.local:8200" and conn["spec"]["caCertSecretRef"] == "tls-vault",
@@ -132,6 +148,8 @@ n=$(($(cat "$FAKE_LOG/n" 2> /dev/null || echo 0) + 1)); echo $n > "$FAKE_LOG/n"
 printf '%s\n' "$*" >> "$FAKE_LOG/argv"
 cat > "$FAKE_LOG/stdin.$n"
 if [[ -n ${FAKE_FAIL_ON:-} ]] && grep -q -- "$FAKE_FAIL_ON" "$FAKE_LOG/argv" "$FAKE_LOG/stdin.$n"; then echo "Error: Vault is sealed" >&2; exit 2; fi
+# what Vault 2.2.2 answers to a cas=0 write of a secret it has
+if [[ -n ${FAKE_HAS:-} && $* == *" -cas=0 $FAKE_HAS -" ]]; then printf 'Code: 400. Errors:\n\n* check-and-set parameter did not match the current version\n' >&2; exit 2; fi
 echo '{"initialized": false}'
 SH
 chmod +x "$tmp/bin/kubectl"
@@ -151,8 +169,8 @@ if env -u VAULT_TOKEN PATH="$tmp/bin:$PATH" FAKE_LOG="$tmp/log" OJ_DEPLOY_DIR=$t
 else [[ ! -e $tmp/log/argv ]] && grep -q VAULT_TOKEN "$tmp/err" && ok "seed without VAULT_TOKEN stops before any kubectl call and names the variable" || bad "seed without VAULT_TOKEN: $(head -2 "$tmp/err")"; fi
 
 VAULT_TOKEN=hvs.test-token-value-1234567890 vault seed > "$tmp/seed.out" 2>&1 && ok "seed writes every Secret" || bad "seed failed: $(head -3 "$tmp/seed.out")"
-puts=$(grep -c 'kv put -mount=kv' "$tmp/log/argv" || true)
-(( puts == $(wc -l < "$tmp/secrets.txt") )) && ok "seed makes one kv put per Secret ($puts)" || bad "seed made $puts kv puts, not one per Secret"
+puts=$(grep -c 'kv put -mount=kv -cas=0' "$tmp/log/argv" || true)
+(( puts == $(wc -l < "$tmp/secrets.txt") )) && ok "seed makes one kv put per Secret ($puts), each with cas=0 (Vault refuses it where a secret exists)" || bad "seed made $puts kv puts, not one per Secret"
 leak=$(grep -F -f <(printf '%s\n' "$secret_values" "hvs.test-token-value-1234567890") "$tmp/log/argv" "$tmp/seed.out" || true)
 [[ -z $leak ]] && ok "no password, secret, key or token is on a command line or in seed's output" || bad "a secret reached a command line or the output: ${leak:0:80}"
 first_stdin=$(ls "$tmp"/log/stdin.* | sort -V | head -1)
@@ -168,16 +186,37 @@ sys.exit(0 if len(want) > 1000 and [s["JWT_RSA_PRIVATE_KEY"] for s in sent] == [
 PY
 
 if VAULT_TOKEN=hvs.test-token-value-1234567890 FAKE_FAIL_ON=minio-root vault seed > /dev/null 2> "$tmp/err"; then bad "seed stops when Vault refuses a write (sealed)"
-else grep -q minio-root "$tmp/err" && ! grep -q 'kv put -mount=kv judge-token' "$tmp/log/argv" \
+else grep -q minio-root "$tmp/err" && ! grep -q 'kv put -mount=kv -cas=0 judge-token' "$tmp/log/argv" \
   && ok "seed stops at the first refused write and names the Secret (the rest are not attempted)" || bad "seed after a refusal: $(head -3 "$tmp/err")"; fi
 
 VAULT_TOKEN=hvs.test-token-value-1234567890 vault configure > "$tmp/conf.out" 2>&1 && ok "configure runs" || bad "configure failed: $(head -3 "$tmp/conf.out")"
-policy=$(cat "$tmp"/log/stdin.* | grep -A3 'path "' || true)
-[[ $(grep -c 'path "' <<< "$policy") == 1 && $policy == *'path "kv/data/*"'* && $policy == *'capabilities = ["read"]'* ]] \
-  && ok "the operator's policy is one rule: read on kv/data/*, no create, update, delete, list or sudo" || bad "the operator's policy: $policy"
+policy() { tail -n +2 "$tmp/log/stdin.$(grep -n "policy write $1 -" "$tmp/log/argv" | cut -d: -f1)"; }   # the rules configure sent, without the token's line
+[[ $(policy vso) == 'path "kv/data/*" { capabilities = ["read"] }' ]] \
+  && ok "the operator's policy is one rule: read on kv/data/*, no create, update, delete, list or sudo" || bad "the operator's policy: $(policy vso)"
+[[ $(policy backup) == 'path "sys/storage/raft/snapshot" { capabilities = ["read"] }' ]] && ok "the backup's policy is one rule: take a snapshot; it cannot read a secret" || bad "the backup's policy: $(policy backup)"
+[[ $(policy owner) == 'path "kv/data/*" { capabilities = ["read", "update", "patch"] }
+path "kv/metadata/*" { capabilities = ["read", "list"] }
+path "auth/userpass/users/owner/password" { capabilities = ["update"] }' ]] \
+  && ok "the owner reads and changes secrets and their own password: no create, delete, policy, login or seal" || bad "the owner's policy: $(policy owner)"
+grep -q 'auth/kubernetes/role/backup bound_service_account_names=vault-backup bound_service_account_namespaces=oj audience=vault policies=backup' "$tmp/log/argv" \
+  && ok "role backup is bound to the ServiceAccount vault-backup of oj" || bad "configure does not bind role backup"
 grep -q 'auth/kubernetes/role/vso' "$tmp/log/argv" && grep -q 'bound_service_account_names=vso' "$tmp/log/argv" && grep -q 'bound_service_account_namespaces=oj' "$tmp/log/argv" && grep -q 'audience=vault' "$tmp/log/argv" \
   && ok "role vso is bound to the ServiceAccount vso of oj and the audience vault" || bad "configure does not bind role vso as the VaultAuth expects"
 grep -q 'audit enable file file_path=stdout' "$tmp/log/argv" && ok "configure turns on the audit log (to the container's stdout)" || bad "configure does not enable the audit device"
+
+# seed again, after a change made in Vault: the secret Vault has is left alone, the missing ones are still added
+VAULT_TOKEN=hvs.test-token-value-1234567890 FAKE_HAS=env-identity vault seed > "$tmp/again.out" 2>&1 && grep -qx 'kept kv/env-identity: Vault has it already' "$tmp/again.out" \
+  && (( $(grep -c '^seeded ' "$tmp/again.out") == puts - 1 )) && ok "seed leaves a secret Vault has as it is and adds the others" || bad "seed over an existing secret: $(head -3 "$tmp/again.out")"
+
+VAULT_TOKEN=hvs.test-token-value-1234567890 vault owner <<< 'correct horse battery' > "$tmp/owner.out" 2>&1 && ok "owner sets the web login's password" || bad "owner failed: $(head -3 "$tmp/owner.out")"
+[[ $(cat "$tmp/log/argv") == *'write auth/userpass/users/owner password=- token_policies=owner token_ttl=1h token_max_ttl=8h' && $(tail -n +2 "$tmp/log/stdin.1") == 'correct horse battery' ]] \
+  && ! grep -q 'correct horse' "$tmp/log/argv" "$tmp/owner.out" && ok "the password travels on stdin only; the session ends within 8 hours" || bad "owner: $(cat "$tmp/log/argv")"
+if VAULT_TOKEN=hvs.test-token-value-1234567890 vault owner <<< 'short' > /dev/null 2>&1 || [[ -e $tmp/log/argv ]]; then bad "owner refuses a short password"; else ok "owner refuses a password under 12 characters before any call"; fi
+
+head -c 5000 /dev/urandom > "$tmp/vault.snap"
+VAULT_TOKEN=hvs.test-token-value-1234567890 vault restore "$tmp/vault.snap" > /dev/null 2>&1 && head -1 "$tmp/log/stdin.1" | grep -qx 'hvs.test-token-value-1234567890' \
+  && tail -c 5000 "$tmp/log/stdin.1" | cmp -s - "$tmp/vault.snap" && ok "restore sends the snapshot to Vault unaltered, after the token" || bad "restore altered the snapshot"
+if VAULT_TOKEN=x vault restore "$tmp/none.snap" > /dev/null 2>&1 || [[ -e $tmp/log/argv ]]; then bad "restore without the file stops"; else ok "restore of a missing file stops before any call"; fi
 
 vault init > "$tmp/init.out" 2>&1 && grep -q 'operator init -key-shares=5 -key-threshold=3' "$tmp/log/argv" && ok "init splits the unseal key 3 of 5" || bad "init: $(head -3 "$tmp/init.out")"
 ! grep -rqE '> *[^ ]*(\.env|vault-init|keys)' k3s/scripts/vault.sh && ok "init writes the unseal keys nowhere: they are only printed" || bad "init redirects the keys into a file"

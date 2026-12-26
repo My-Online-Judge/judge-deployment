@@ -530,7 +530,7 @@ data:
               severity: critical
             annotations:
               summary: "Backup job {{ $labels.job_name }} failed"
-              description: "The nightly backup did not finish, so there is no new snapshot. Read its log: kubectl -n oj logs job/{{ $labels.job_name }} -c dump (then -c mirror, -c restic). The next night retries; a wrong or unreachable restic repository shows in the restic container."
+              description: "The nightly backup did not finish. Read its log: kubectl -n oj logs job/{{ $labels.job_name }} -c dump (then -c mirror, -c vault, -c restic). If only the vault step failed, the databases and test cases are saved: unseal Vault and start a new backup. Otherwise there is no new snapshot and the next night retries; a wrong or unreachable restic repository shows in the restic container."
 
           - alert: BackupStale
             expr: time() - max(kube_job_status_completion_time{namespace="oj", job_name=~"backup-[0-9]+"}) > 129600
