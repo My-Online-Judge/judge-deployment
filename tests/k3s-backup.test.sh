@@ -150,7 +150,8 @@ printf '#!/bin/sh\n' > "$tmp/bin/sleep"
 chmod +x "$tmp/bin/"*
 night() { # <up|sealed|breaks>: vault.sh, then restic.sh, as the pod runs them; sets rc_vault, rc_restic
   rm -rf "$tmp/staging" "$tmp/calls"; mkdir -p "$tmp/staging"
-  for s in vault restic; do sed "s#/staging#$tmp/staging#g; s#/tmp/#$tmp/#g" "k3s/backup/$s.sh" > "$tmp/$s.sh"; done
+  # /tmp/ first: $tmp is itself under /tmp/ on Linux
+  for s in vault restic; do sed "s#/tmp/#$tmp/#g; s#/staging#$tmp/staging#g" "k3s/backup/$s.sh" > "$tmp/$s.sh"; done
   rc_vault=0; rc_restic=0
   PATH="$tmp/bin:$PATH" FAKE_VAULT=$1 sh "$tmp/vault.sh" > "$tmp/vault.out" 2>&1 || rc_vault=$?
   PATH="$tmp/bin:$PATH" FAKE_LOG="$tmp/calls" RESTIC_REPOSITORY=r RESTIC_PASSWORD=p sh "$tmp/restic.sh" > "$tmp/restic.out" 2>&1 || rc_restic=$?
