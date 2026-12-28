@@ -50,6 +50,32 @@ spec:
   buffering:
     maxRequestBodyBytes: 58720256
 ---
+# Per client address and per route: past the burst the edge answers 429 itself, so a flood costs the services nothing. Sized for a class behind
+# one NAT address. An IPv6 client owns a whole /64, so that is what counts as one address.
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: rate-limit
+spec:
+  rateLimit:
+    average: 50
+    burst: 200
+    sourceCriterion:
+      ipStrategy:
+        ipv6Subnet: 64
+---
+# body-limit-problems spools up to 56 MiB of a request to disk before anyone checks who sent it.
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: uploads-in-flight
+spec:
+  inFlightReq:
+    amount: 4
+    sourceCriterion:
+      ipStrategy:
+        ipv6Subnet: 64
+---
 apiVersion: traefik.io/v1alpha1
 kind: Middleware
 metadata:
@@ -75,16 +101,19 @@ spec:
       priority: 40
       middlewares:
         - name: security-headers
+        - name: rate-limit
       services:
         - name: api-gateway
           port: 8000
           scheme: https
           serversTransport: to-api-gateway
-    - match: PathPrefix(`/api/v1/problems`)
+    - match: PathPrefix(`/api/v1/problems`) && !Method(`GET`)
       kind: Rule
       priority: 30
       middlewares:
         - name: security-headers
+        - name: rate-limit
+        - name: uploads-in-flight
         - name: body-limit-problems
       services:
         - name: api-gateway
@@ -96,6 +125,7 @@ spec:
       priority: 20
       middlewares:
         - name: security-headers
+        - name: rate-limit
         - name: body-limit-api
       services:
         - name: api-gateway

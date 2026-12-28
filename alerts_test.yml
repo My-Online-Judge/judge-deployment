@@ -92,6 +92,27 @@ tests:
               summary: "Login lockouts are firing repeatedly"
               description: "More than 20 login attempts were refused by the rate limiter in 15 minutes — check /admin/security for the offending ip or device."
 
+  # ContactMessageWaiting fires while a message waits, says nothing of its text, and stops once it is handled.
+  - interval: 1m
+    input_series:
+      - series: 'oj_contact_unhandled{job="identity-service", instance="identity-service:8081"}'
+        values: '0x4 1x4 0x4'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: ContactMessageWaiting
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: ContactMessageWaiting
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: "A message to the admins is waiting"
+              description: "Read it and mark it as handled: /admin/security, tab Messages."
+      - eval_time: 12m
+        alertname: ContactMessageWaiting
+        exp_alerts: []
+
   # SubmissionServiceDown: a submission-service that cannot be scraped for 15 seconds must fire...
   - interval: 1m
     input_series:

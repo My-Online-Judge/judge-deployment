@@ -79,7 +79,9 @@ generators, and Traefik's headers and body limits with `edge/Caddyfile`'s. Diffe
   answers for 5 seconds more (`preStop`) while its callers move to the new one: on K3s a restart of identity-service under steady new
   connections failed 24 of 2,262 requests without it and none of 2,287 with it.
 - Traefik is the edge. It presents the identity `edge` (CN=edge) to the gateway and the portal, as Caddy does; `http` redirects to
-  `https`; `/api/v1/problems` may carry 56 MiB, the rest of `/api` 1 MB. The verdict stream (`GET /api/v1/submissions/{id}/stream`) has a
+  `https`; a write under `/api/v1/problems` may carry 56 MiB, the rest of `/api` 1 MB. Unlike Caddy, it also limits each client address (an IPv6 /64
+  counts as one): 50 requests a second per API route with bursts of 200, and 4 uploads at a time; past that it answers 429. The portal's static files
+  are not limited, and a flood that fills the server's own bandwidth needs a proxy such as Cloudflare in front. The verdict stream (`GET /api/v1/submissions/{id}/stream`) has a
   route of its own without a body limit, because Traefik's `buffering` middleware holds a response until it ends (measured on Traefik
   3.6.13: every event arrived together when the stream closed). The browser-facing certificate is the Secret `edge-tls`:
   `overlays/local` signs one for `localhost` with its throwaway CA; the server's is Let's Encrypt (Task 10). HSTS is set in `overlays/vps` only.

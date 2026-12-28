@@ -196,6 +196,16 @@ groups:
           summary: "A banned ip or device is still sending heavy traffic"
           description: "Over 100 requests were refused by the access-ban filter in 15 minutes — consider blocking upstream of the app."
 
+      - alert: ContactMessageWaiting
+        # Someone wrote to the admins (Contact an admin). It only says so: the text comes from strangers and may be personal,
+        # so it stays on the Security page. Fires until every message is marked as handled.
+        expr: max(oj_contact_unhandled) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "A message to the admins is waiting"
+          description: "Read it and mark it as handled: /admin/security, tab Messages."
+
   - name: judge-dependencies
     # Sub-project 6 §3.1: a rule for each dependency sub-project 5's E4 stopped without any alert firing. `for: 15s`
     # is two evaluations live and three on the bench (5 s), so each fires while a one-minute outage lasts.
