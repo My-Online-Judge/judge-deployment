@@ -132,9 +132,21 @@ check(any("PathPrefix(`/api`)" in r["match"] for r in to("api-gateway")) and any
 def buffered(r): return any(m["name"] in limits for m in r.get("middlewares", []))
 stream = [r for r in to("api-gateway") if r["match"] == "Method(`GET`) && PathRegexp(`^/api/v1/submissions/[^/]+/stream$`)"]
 rest = [r for r in to("api-gateway") if r not in stream]
-check(len(stream) == 1 and not buffered(stream[0]) and [m["name"] for m in stream[0]["middlewares"]] == ["security-headers"]
+check(len(stream) == 1 and not buffered(stream[0]) and [m["name"] for m in stream[0]["middlewares"]] == ["security-headers", "rate-limit"]
       and all(stream[0]["priority"] > r["priority"] for r in rest), "the verdict stream reaches the gateway unbuffered, before the other API routes", json.dumps(stream))
 check(len(rest) == 2 and all(buffered(r) for r in rest), "every other API route has a body limit", json.dumps(rest)[:200])
+# one address cannot flood the API or fill the edge's disk with uploads; an IPv6 client owns a whole /64
+def names(r): return [m["name"] for m in r.get("middlewares", [])]
+by_client = {"ipStrategy": {"ipv6Subnet": 64}}
+rate = (find("Middleware", "rate-limit") or {}).get("spec", {}).get("rateLimit", {})
+uploads = (find("Middleware", "uploads-in-flight") or {}).get("spec", {}).get("inFlightReq", {})
+check(rate == {"average": 50, "burst": 200, "sourceCriterion": by_client}, "rate limit: 50 requests a second per client address, bursts of 200", str(rate))
+check(uploads == {"amount": 4, "sourceCriterion": by_client}, "uploads: 4 at a time per client address", str(uploads))
+check(all("rate-limit" in names(r) and names(r).index("rate-limit") < min([names(r).index(n) for n in names(r) if n in limits], default=99) for r in to("api-gateway")),
+      "every API route is rate limited, before its body is read", json.dumps([names(r) for r in to("api-gateway")]))
+big = [r for r in to("api-gateway") if "body-limit-problems" in names(r)]
+check([r["match"] for r in big] == ["PathPrefix(`/api/v1/problems`) && !Method(`GET`)"] and names(big[0]).index("uploads-in-flight") < names(big[0]).index("body-limit-problems"),
+      "only a write under /api/v1/problems may carry the big body, and it takes an upload slot first", json.dumps(big)[:200])
 backends = [r for r in routes if r["services"][0].get("kind") != "TraefikService"]
 check(backends and all(r["services"][0].get("scheme") == "https" and r["services"][0].get("serversTransport") for r in backends), "every route to a service reaches it over HTTPS with a ServersTransport")
 redirect = [r for r in routes if r["services"][0].get("kind") == "TraefikService"]
