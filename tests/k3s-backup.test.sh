@@ -135,4 +135,32 @@ certs = {o["spec"]["secretName"] for o in base if o.get("kind") == "Certificate"
 check("tls-backup" in certs, "an identity backup exists (cert-manager)")
 sys.exit(1 if failed else 0)
 PY
+
+# ---- the Vault step and what restic.sh makes of it, against commands that record what they are asked --------------------------------------
+mkdir -p "$tmp/bin"
+cat > "$tmp/bin/vault" <<'SH'
+#!/bin/sh
+case "$*" in
+  *auth/kubernetes/login*) [ "$FAKE_VAULT" != sealed ] || { echo "connection refused" >&2; exit 2; }; echo hvs.login-token ;;
+  *"snapshot save"*) for f; do :; done; echo half > "$f"; [ "$FAKE_VAULT" = up ] && [ "$VAULT_TOKEN" = hvs.login-token ] || exit 2 ;;
+esac
+SH
+printf '#!/bin/sh\necho "$1" >> "$FAKE_LOG"\n' > "$tmp/bin/restic"
+printf '#!/bin/sh\n' > "$tmp/bin/sleep"
+chmod +x "$tmp/bin/"*
+night() { # <up|sealed|breaks>: vault.sh, then restic.sh, as the pod runs them; sets rc_vault, rc_restic
+  rm -rf "$tmp/staging" "$tmp/calls"; mkdir -p "$tmp/staging"
+  # /tmp/ first: $tmp is itself under /tmp/ on Linux
+  for s in vault restic; do sed "s#/tmp/#$tmp/#g; s#/staging#$tmp/staging#g" "k3s/backup/$s.sh" > "$tmp/$s.sh"; done
+  rc_vault=0; rc_restic=0
+  PATH="$tmp/bin:$PATH" FAKE_VAULT=$1 sh "$tmp/vault.sh" > "$tmp/vault.out" 2>&1 || rc_vault=$?
+  PATH="$tmp/bin:$PATH" FAKE_LOG="$tmp/calls" RESTIC_REPOSITORY=r RESTIC_PASSWORD=p sh "$tmp/restic.sh" > "$tmp/restic.out" 2>&1 || rc_restic=$?
+}
+night up
+[[ $rc_vault/$rc_restic == 0/0 && -s $tmp/staging/vault.snap && ! -e $tmp/staging/vault.failed ]] && ! grep -q hvs. "$tmp/vault.out" && ok "Vault up: its snapshot is staged, the night succeeds, the token is not in the log" || bad "Vault up: $rc_vault/$rc_restic $(cat "$tmp/vault.out" "$tmp/restic.out")"
+for how in sealed breaks; do
+  night $how
+  [[ $rc_vault/$rc_restic == 0/4 && ! -e $tmp/staging/vault.snap ]] && grep -qx backup "$tmp/calls" && grep -q 'saved, Vault is not' "$tmp/restic.out" \
+    && ok "Vault $how: the databases are still saved, no half snapshot is kept, and the Job fails so BackupFailed fires" || bad "Vault $how: $rc_vault/$rc_restic $(cat "$tmp/restic.out")"
+done
 exit $fail

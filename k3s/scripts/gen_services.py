@@ -77,6 +77,10 @@ def java():
         ctr_ports = "".join(f"            - name: {n}\n              containerPort: {p}\n" for n, p in s["ports"])
         strategy = ("  strategy:\n    type: Recreate\n" if s["strategy"] == "recreate" else
                     "  strategy:\n    type: RollingUpdate\n    rollingUpdate:\n      maxSurge: 1\n      maxUnavailable: 0\n")
+        # a rolled pod is told to stop before every caller has dropped its address: it answers for 5 s more, on top of the default 30 s grace
+        rolling = s["strategy"] == "rolling"
+        grace = "      terminationGracePeriodSeconds: 35\n" if rolling else ""
+        pre_stop = "          lifecycle:\n            preStop:\n              sleep:\n                seconds: 5\n" if rolling else ""
         out.append(f"""---
 apiVersion: v1
 kind: Service
@@ -107,7 +111,7 @@ spec:
     spec:
       enableServiceLinks: false
       automountServiceAccountToken: false
-      securityContext:
+{grace}      securityContext:
         runAsUser: 10001
         runAsGroup: 10001
         runAsNonRoot: true
@@ -119,7 +123,7 @@ spec:
           image: docker.io/thanhtuanle/{s["repo"]}:main
 {env_from}          env:
 {env_lines}          ports:
-{ctr_ports}          securityContext:
+{ctr_ports}{pre_stop}          securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
             capabilities:

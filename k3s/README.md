@@ -75,7 +75,9 @@ generators, and Traefik's headers and body limits with `edge/Caddyfile`'s. Diffe
 - A read-only root filesystem with `/tmp` as an emptyDir; non-root, `RuntimeDefault` seccomp, no capabilities, everywhere.
 - The portal's nginx (uid 101) binds 443: the pod sets the safe sysctl `net.ipv4.ip_unprivileged_port_start=0` that Docker
   sets for a container.
-- submission-service is replaced (`Recreate`), not rolled: its pending runs live in its memory.
+- submission-service is replaced (`Recreate`), not rolled: its pending runs live in its memory. The other three are rolled, and the old pod
+  answers for 5 seconds more (`preStop`) while its callers move to the new one: on K3s a restart of identity-service under steady new
+  connections failed 24 of 2,262 requests without it and none of 2,287 with it.
 - Traefik is the edge. It presents the identity `edge` (CN=edge) to the gateway and the portal, as Caddy does; `http` redirects to
   `https`; `/api/v1/problems` may carry 56 MiB, the rest of `/api` 1 MB. The verdict stream (`GET /api/v1/submissions/{id}/stream`) has a
   route of its own without a body limit, because Traefik's `buffering` middleware holds a response until it ends (measured on Traefik
@@ -250,27 +252,51 @@ kubectl apply -k k3s/overlays/vps-stage1     # vault-0 starts sealed (0/1); the 
 k3s/scripts/vault.sh init                    # once: five unseal key shares (any three unseal) and the root token, printed once, kept nowhere
 kubectl -n oj exec -it vault-0 -- vault operator unseal   # three times, one share each: it asks, nothing goes on a command line
 read -rs VAULT_TOKEN && export VAULT_TOKEN   # the root token
-k3s/scripts/vault.sh configure               # audit log, kv/, Kubernetes auth, the operator's role (idempotent)
+k3s/scripts/vault.sh configure               # audit log, kv/, the logins, the roles of the operator, the backup and the owner (idempotent)
+k3s/scripts/vault.sh owner                   # asks for the password of `owner`, your login on Vault's web page
 k3s/scripts/vault.sh seed                    # the .env files into kv/<Secret> (--dry-run lists names and keys); the Secrets follow within a minute
 ```
 
-- **Keep the five shares apart and offline**, with the root token. Once `configure` and `seed` have run, revoke it (`vault token revoke -self`
+**To change a secret**, open Vault's web page from the machine that runs kubectl:
+
+1. `kubectl -n oj port-forward vault-0 8200:8200`, then <https://localhost:8200/ui>. The certificate is signed by the stack's own CA, so the
+   browser warns until you trust `oj-ca` ("Certificates").
+2. Sign in with the method Userpass, as `owner`. Open `kv/`, the secret, "Create new version", change the value, save.
+3. Within a minute the operator rewrites the Secret and restarts the Deployments that read it (`RESTART` in `gen_vault.py`). Check that they come
+   back: `kubectl -n oj get pods`. A wrong value: "Version History" still shows the old one, save it again.
+
+- **What a change interrupts.** `env-identity`, `env-problem` and `minio-problem` roll: the new pod takes over once it is Ready, and a value that
+  stops it from starting leaves the old pod serving. `env-submission` and `judge-token` replace submission-service: no submitting for up to a
+  minute, and with a wrong value until you correct it, so change those at a quiet hour. Work already submitted waits in Kafka.
+- **What a change here does not do.** A database or MinIO is never restarted, and a changed `POSTGRES_PASSWORD`, `DATABASE_PASSWORD`
+  or `MINIO_ROOT_PASSWORD` does not change the password stored there: change it in the database or MinIO first. `OJ_ADMIN_PASSWORD` only replaces the
+  seed password, once.
+- **`owner` reads and changes secrets**, and cannot create or delete one, change a policy or a login, or take a snapshot. The session ends after 8
+  hours at most. `vault.sh owner` sets a forgotten password again (with a root token).
+- **`seed` only adds what Vault does not have**, so running it again never undoes a change made in Vault. After the first `seed` Vault is the
+  source and the `.env*` files are no longer read on the server. A key that a new release adds to a secret Vault has is yours to add on the web page.
+- **Keep the five shares apart and offline.** Once `configure`, `owner` and `seed` have run, revoke the root token (`vault token revoke -self`
   inside `vault-0`) and make a new one only when needed with `vault operator generate-root` (three shares).
 - **Sealed after every restart of `vault-0`**: a reboot, the yearly certificate restart, a node drain. Unseal with three shares. While it is
   sealed the Secrets already written stay and running pods keep going; only changes wait, and `seed` stops at the first Secret ("Vault is
   sealed"). There is no auto-unseal: it needs a cloud KMS or a second Vault.
-- **Vault is the source after the seed.** Rotate inside the pod: `kubectl -n oj exec -it vault-0 -- sh`, then `read -rs VAULT_TOKEN; export
-  VAULT_TOKEN; vault kv patch -mount=kv env-identity GOOGLE_CLIENT_SECRET=-` (the value on stdin, then Ctrl-D). Within a minute the operator
-  rewrites the Secret and restarts the Deployments that read it (`RESTART` in `gen_vault.py`). Never a database or MinIO: a changed
-  `POSTGRES_PASSWORD` or `MINIO_ROOT_PASSWORD` does not change the stored password, so change that in the database first. **`seed` writes
-  every value of `.env` again**: put a rotation into `.env` too, or the next `seed` reverts it.
-- **Who reaches what.** Only the operator's namespace reaches Vault (NetworkPolicy `allow-to-vault`, 8200); `vault.sh` goes through `kubectl
-  exec` and passes the token and every value on stdin. Role `vso` (ServiceAccount `vso` of `oj`, audience `vault`) may read `kv/data/*` and
-  nothing else. The audit log is Vault's stdout (`kubectl -n oj logs vault-0`, values HMAC'd). The operator's ClusterRole reads and writes
+- **Who reaches what.** Only the operator's namespace and the backup pod reach Vault (NetworkPolicy `allow-to-vault`, 8200); `vault.sh` goes
+  through `kubectl exec`, the web page through `kubectl port-forward`, and neither is open to the internet. The script passes the token, the
+  password and every value on stdin. Role `vso` (ServiceAccount `vso` of `oj`, audience `vault`) may read `kv/data/*` and nothing else; role
+  `backup` (ServiceAccount `vault-backup`) may take a snapshot and cannot read a secret. The audit log is Vault's stdout (`kubectl -n oj logs vault-0`, values HMAC'd). The operator's ClusterRole reads and writes
   Secrets in every namespace, and the Secrets are still base64 in etcd: Vault adds one store, rotation and an audit trail, not encryption at
   rest (K3s `--secrets-encryption` is a separate step).
-- **Backup.** Vault's data is not in the nightly snapshot. The way back is the `.env*` copy "Backup and restore" already asks you to keep: a
-  fresh Vault, `init`, `configure`, `seed`. That is one more reason to put every rotation into `.env`.
+- **Backup.** The nightly backup takes a Raft snapshot of Vault (`vault.snap`, encrypted: it opens only with the key shares). When Vault is sealed
+  that night, the databases and the bucket are still saved and the Job fails, so `BackupFailed` tells you to unseal it.
+- **Restore into a new Vault** (a lost server), with the repository's variables set on a machine that has restic (take an earlier snapshot than
+  `latest` when Vault was sealed that night):
+
+  ```bash
+  restic dump --host oj latest /staging/vault.snap > vault.snap
+  k3s/scripts/vault.sh init                    # shares and a root token for this step only; unseal with three of them, export VAULT_TOKEN
+  k3s/scripts/vault.sh restore vault.snap      # replaces everything in this Vault, which seals itself a few seconds later
+  kubectl -n oj exec -it vault-0 -- vault operator unseal   # three times, with the OLD shares; the secrets and the login `owner` are back
+  ```
 
 ## Backup and restore (`base/backup`, `k3s/backup/`)
 
@@ -278,7 +304,7 @@ A CronJob `backup` runs at 03:00 (Asia/Ho_Chi_Minh, as `backup/systemd/oj-backup
 row counts before and after each (`pg_dump -Fc` over TLS with the identity `backup`, as each database's owner), `mirror` copies the
 test-case bucket and counts its objects, `restic` snapshots the staging directory (`/staging`) and applies compose's retention (7 daily, 4
 weekly, 6 monthly). One of them failing stops the night: a snapshot is only taken of a complete staging directory, and the next night is the
-retry. The scripts are `k3s/backup/*.sh` (shellchecked), carried into the ConfigMap by `k3s/scripts/gen_backup.py`.
+retry. On the server a step `vault` before `restic` adds Vault's snapshot; it is the one step that may fail without costing the night ("Secrets in Vault"). The scripts are `k3s/backup/*.sh` (shellchecked), carried into the ConfigMap by `k3s/scripts/gen_backup.py`.
 
 - **The repository is off the cluster's disk by design.** The base names none: `RESTIC_REPOSITORY`, `RESTIC_PASSWORD` and, for S3 or B2,
   their keys come from `.env` through `env-to-secrets.sh` (on the server `vault.sh seed`) into the Secret `restic` (see `.env.example`). Without a repository and a password
@@ -291,9 +317,11 @@ retry. The scripts are `k3s/backup/*.sh` (shellchecked), carried into the Config
   pod: the CronJob names its Jobs that way, so name a manual one the same), `BackupStale` (no completed backup for 36 hours) and
   `BackupNeverCompleted` (none ever, after 36 hours). They show in Alertmanager and, with the Telegram variables set, in Telegram.
 - **The mirror reads with the read-only worker key** (Secret `minio-worker`, policy `worker-ro`: get and list), never MinIO's root account.
-- **What the snapshot holds:** the data (three dumps, the bucket). Not the Secrets: `.env*` and `pki/out` (the CA key) live on the host, and
-  compose's `backup/backup.sh` snapshot of them stops when compose does, so after the cutover put them in the same repository by hand
-  (`restic backup --host oj .env* pki/out` with the repository's variables) and again after each change.
+- **What the snapshot holds:** the data (three dumps, the bucket) and, on the server, Vault with every Secret. Not `pki/out` (the CA key): it lives
+  on the host, and compose's `backup/backup.sh` snapshot of it stops when compose does, so after the cutover put it in the same repository by
+  hand once, under a host of its own so that the drill's `latest` stays the nightly one: `restic backup --host oj-pki pki/out`.
+- **What the snapshot cannot hold, keep offline:** the repository's address, its password and its access keys, and three of Vault's key shares.
+  Without them neither the data nor the secrets come back.
 - **The restore drill:** `k3s/scripts/restore-drill.sh` runs the suspended CronJob `restore-drill`: the latest snapshot into a throwaway
   Postgres inside one pod (no network, no certificate, no service credential), and the row counts compared with those taken at backup time
   by `backup/lib.sh`'s `compare_counts`, the function compose's drill uses. Exit 0 and only PASS (or INFO) lines means the backup restores;
@@ -317,7 +345,7 @@ everything (all three databases and the bucket, replaced exactly), so nothing wr
    restarted pod would run whatever was pushed last). Make the repository once: `set -a; . ./.env; set +a; restic init` (the nightly job never creates one, so a mistyped address
    fails instead of starting an empty repository).
 3. **Apply `kubectl apply -k k3s/overlays/vps-stage1`**: everything but the judge pods and KEDA, so compose is still the only consumer of
-   `submission.requested`. Set up Vault ("Secrets in Vault": `init`, unseal, `configure`, `seed`): the pods wait for their Secrets until
+   `submission.requested`. Set up Vault ("Secrets in Vault": `init`, unseal, `configure`, `owner`, `seed`): the pods wait for their Secrets until
    `seed` has run. Then `k3s/scripts/pg-monitor.sh` once the databases are up. The edge certificate is requested from Let's Encrypt
    (HTTP-01 on port 80) and stays pending until the public name reaches this server; until then browse with a temporary `/etc/hosts` entry
    and accept the self-signed certificate Traefik shows. If compose's `edge` holds 80/443 on this host, run K3s on another IP or stop it at step 6.
@@ -336,13 +364,13 @@ everything (all three databases and the bucket, replaced exactly), so nothing wr
    must be Let's Encrypt's (`kubectl -n oj get certificate edge-tls`).
 8. **Observe for 24 hours** (Prometheus targets all up, no alert but `DefaultAdminPassword` if the seed password is still in use), then
    `docker compose down` keeping the volumes for seven days, and write the date here. **Rollback until then:** point the DNS back and
-   `docker compose up -d` (rows written on K3s since step 6 are lost). Also keep `.env*` and `pki/out` somewhere safe: the K3s snapshots hold data only
-   (`restic backup --host oj .env* pki/out` with the repository's variables, again after each change).
+   `docker compose up -d` (rows written on K3s since step 6 are lost). Also keep `pki/out` and the offline items of "Backup and restore" somewhere safe.
 
 Task 10 has not been done. Rehearsed here: the whole data copy from the compose stack into k3d, the backup and the drill, the overlays
 render and have tests; Vault on a throwaway k3d cluster (the component, `vault.sh` init, unseal, configure and seed, all 13 Secrets written
 identical to `env-to-secrets.sh`'s, a rotation restarting the Deployment that reads it, sealed after a restart with the Secrets kept, the
-network policy refusing another pod of `oj`). The path of an HTTP-01 request (Traefik's port 80, past the redirect, to a stand-in solver pod) was tried on a throwaway K3s v1.35.5:
+network policy refusing another pod of `oj`; a secret changed on the web page as `owner`, the nightly backup with Vault up and sealed, and
+`vault.snap` restored into an empty Vault). The path of an HTTP-01 request (Traefik's port 80, past the redirect, to a stand-in solver pod) was tried on a throwaway K3s v1.35.5:
 502 without `allow-to-acme-solver`, 200 with it. Not rehearsed: a certificate from Let's Encrypt itself, an S3/B2 repository,
 the client address behind ServiceLB on a real host, and the judge pods on the real sandbox (task 6).
 

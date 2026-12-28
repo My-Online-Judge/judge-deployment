@@ -38,6 +38,7 @@ spec:
     spec:
       enableServiceLinks: false
       automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 35
       securityContext:
         runAsUser: 10001
         runAsGroup: 10001
@@ -81,6 +82,10 @@ spec:
               containerPort: 8000
             - name: actuator
               containerPort: 8081
+          lifecycle:
+            preStop:
+              sleep:
+                seconds: 5
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
@@ -174,6 +179,7 @@ spec:
     spec:
       enableServiceLinks: false
       automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 35
       securityContext:
         runAsUser: 10001
         runAsGroup: 10001
@@ -235,6 +241,10 @@ spec:
               containerPort: 8081
             - name: grpc
               containerPort: 9090
+          lifecycle:
+            preStop:
+              sleep:
+                seconds: 5
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
@@ -470,6 +480,7 @@ spec:
     spec:
       enableServiceLinks: false
       automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 35
       securityContext:
         runAsUser: 10001
         runAsGroup: 10001
@@ -522,6 +533,10 @@ spec:
               containerPort: 8000
             - name: actuator
               containerPort: 8081
+          lifecycle:
+            preStop:
+              sleep:
+                seconds: 5
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true

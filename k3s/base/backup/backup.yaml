@@ -22,6 +22,15 @@ data:
       echo "FAIL snapshot is older than 36 hours" >&2; exit 1
     fi
 
+    # Vault's snapshot by its own checksums; opening it takes a Vault and the unseal key shares (k3s/README.md "Secrets in Vault")
+    vault_bad=0
+    if [ -f "$data/vault.snap" ]; then
+      mkdir /tmp/vault
+      if tar -xzf "$data/vault.snap" -C /tmp/vault && (cd /tmp/vault && sha256sum -c SHA256SUMS > /dev/null); then echo "PASS vault.snap"
+      else echo "FAIL vault.snap is damaged"; vault_bad=1; fi
+    elif [ -f "$data/vault.failed" ]; then echo "FAIL no Vault snapshot: $(cat "$data/vault.failed")"; vault_bad=1
+    else echo "INFO no Vault snapshot (a cluster without Vault)"; fi
+
     pgdata=/tmp/pgdata
     initdb -D "$pgdata" -U postgres -A trust > /dev/null
     pg_ctl -D "$pgdata" -o "-c listen_addresses='' -c unix_socket_directories=/tmp" -w -l /tmp/pg.log start > /dev/null
@@ -40,7 +49,7 @@ data:
     done
     printf 'minio_objects\t%s\n' "$(find "$data/minio" -type f | wc -l)" >> "$actual"
 
-    compare_counts "$data/counts.tsv" "$actual"
+    compare_counts "$data/counts.tsv" "$actual" && [ "$vault_bad" = 0 ]
   dump.sh: |
     #!/bin/bash
     # Step 1 of the nightly backup (CronJob backup, container dump): the three Postgres dumps and the row counts taken just before and
@@ -154,7 +163,7 @@ data:
     # their access keys): off the cluster's disk on the server. Without both it stops, so a night is never silently skipped.
     set -eu
     if [ -z "${RESTIC_REPOSITORY:-}" ] || [ -z "${RESTIC_PASSWORD:-}" ]; then
-      echo "RESTIC_REPOSITORY and RESTIC_PASSWORD are not set: put them in .env and run k3s/scripts/env-to-secrets.sh" >&2
+      echo "RESTIC_REPOSITORY and RESTIC_PASSWORD are not set: put them in Vault (kv/restic) or, without Vault, in .env and run k3s/scripts/env-to-secrets.sh" >&2
       exit 2
     fi
     export HOME=/tmp RESTIC_CACHE_DIR=/tmp/restic-cache
@@ -171,7 +180,34 @@ data:
     fi
     restic backup --host oj /staging
     restic forget --host oj --keep-daily 7 --keep-weekly 4 --keep-monthly 6 --prune
+    if [ -e /staging/vault.failed ]; then
+      echo "the databases and the test cases are saved, Vault is not: $(cat /staging/vault.failed)" >&2
+      exit 4
+    fi
     echo "backup done"
+  vault.sh: |
+    #!/bin/sh
+    # The Vault step of the nightly backup (container vault, which k3s/components/vault adds after mirror): Vault's Raft snapshot into the staging
+    # directory, taken as Vault's role `backup`. Vault is sealed after every restart until a person unseals it, and that must not cost the night
+    # its database dumps: a failure is written to vault.failed, and restic.sh fails the Job once the rest is saved.
+    set -eu
+    umask 077
+    export HOME=/tmp VAULT_ADDR=https://vault:8200 VAULT_CACERT=/etc/oj/tls/ca.crt
+    staging=/staging
+    # a minute for the network policy that admits this pod, as in dump.sh; a sealed Vault is not Ready and refuses the connection
+    token=
+    for _ in $(seq 1 30); do
+      token=$(VAULT_CLIENT_TIMEOUT=5s VAULT_MAX_RETRIES=0 vault write -field=token auth/kubernetes/login role=backup jwt=@/var/run/secrets/vault/token 2> /tmp/login.err) && break
+      sleep 2
+    done
+    if [ -z "$token" ]; then
+      cat /tmp/login.err >&2
+      echo "no login to Vault: it is sealed or down, or vault.sh configure has not run since the backup role was added" > "$staging/vault.failed"
+    elif ! VAULT_TOKEN=$token vault operator raft snapshot save "$staging/vault.snap"; then
+      rm -f "$staging/vault.snap"
+      echo "Vault did not give a snapshot" > "$staging/vault.failed"
+    fi
+    if [ -e "$staging/vault.failed" ]; then cat "$staging/vault.failed" >&2; else echo "Vault snapshot done"; fi
 ---
 apiVersion: batch/v1
 kind: CronJob

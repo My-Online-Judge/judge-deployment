@@ -856,7 +856,7 @@ On this host the password was changed on 2026-10-21 and kept in `.env` as `OJ_AD
 with the rest of the file). Read it without printing it, for example for the seed loader:
 `OJ_PASSWORD=$(grep '^OJ_ADMIN_PASSWORD=' .env.identity | cut -d= -f2-) python3 seed/problems/load.py`. To change it
 again: `PUT /api/v1/users/me/password` as the admin (`currentPassword`, `newPassword`; every admin session ends), then
-update `.env.identity`. The bench stack seeds its own throwaway identity-db, whose admin gets the same `OJ_ADMIN_PASSWORD`
+update `.env.identity` (on the K3s server nothing: the value is not read again). The bench stack seeds its own throwaway identity-db, whose admin gets the same `OJ_ADMIN_PASSWORD`
 (`bench/seed.sh` passes it to k6; `BENCH_ADMIN_PASSWORD` overrides it).
 
 ### Overload and verdict-correctness knobs (sub-project 11)

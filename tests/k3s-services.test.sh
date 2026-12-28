@@ -69,6 +69,10 @@ for name in SERVICES:
     check(c["resources"]["limits"].get("memory") and c["resources"]["requests"].get("memory"), f"{name}: memory request and limit")
     check(c["securityContext"].get("readOnlyRootFilesystem") is True and any(v["name"] == "tmp" for v in pod(d)["volumes"]),
           f"{name}: a read-only root filesystem with /tmp as an emptyDir")
+for n in ("identity-service", "problem-service", "api-gateway"):
+    p = find("Deployment", n)["spec"]["template"]["spec"]
+    check(p["containers"][0].get("lifecycle") == {"preStop": {"sleep": {"seconds": 5}}} and p.get("terminationGracePeriodSeconds") == 35,
+          f"{n}: a rolled pod answers for 5 s more before it stops, and keeps its 30 s for requests in hand")
 check((find("Deployment", "submission-service") or {}).get("spec", {}).get("strategy", {}).get("type") == "Recreate", "submission-service is replaced, not rolled (its run registry is in memory)")
 grpc = find("Service", "problem-service")
 check(grpc and {p["port"] for p in grpc["spec"]["ports"]} == {8000, 8081, 9090}, "Service problem-service exposes 8000, 8081 and the gRPC 9090")

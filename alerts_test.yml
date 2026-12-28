@@ -921,7 +921,7 @@ tests:
               job_name: backup-1793183600
             exp_annotations:
               summary: "Backup job backup-1793183600 failed"
-              description: "The nightly backup did not finish, so there is no new snapshot. Read its log: kubectl -n oj logs job/backup-1793183600 -c dump (then -c mirror, -c restic). The next night retries; a wrong or unreachable restic repository shows in the restic container."
+              description: "The nightly backup did not finish. Read its log: kubectl -n oj logs job/backup-1793183600 -c dump (then -c mirror, -c vault, -c restic). If only the vault step failed, the databases and test cases are saved: unseal Vault and start a new backup. Otherwise there is no new snapshot and the next night retries; a wrong or unreachable restic repository shows in the restic container."
 
   # BackupStale: no backup Job has completed for 36 hours fires; one that completed 10 hours ago is silent; and without any
   # completed backup at all (a cluster that never ran one) it fires after 36 hours.

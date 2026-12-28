@@ -15,6 +15,15 @@ if [ $(( $(date +%s) - snap )) -gt $(( 36 * 3600 )) ]; then
   echo "FAIL snapshot is older than 36 hours" >&2; exit 1
 fi
 
+# Vault's snapshot by its own checksums; opening it takes a Vault and the unseal key shares (k3s/README.md "Secrets in Vault")
+vault_bad=0
+if [ -f "$data/vault.snap" ]; then
+  mkdir /tmp/vault
+  if tar -xzf "$data/vault.snap" -C /tmp/vault && (cd /tmp/vault && sha256sum -c SHA256SUMS > /dev/null); then echo "PASS vault.snap"
+  else echo "FAIL vault.snap is damaged"; vault_bad=1; fi
+elif [ -f "$data/vault.failed" ]; then echo "FAIL no Vault snapshot: $(cat "$data/vault.failed")"; vault_bad=1
+else echo "INFO no Vault snapshot (a cluster without Vault)"; fi
+
 pgdata=/tmp/pgdata
 initdb -D "$pgdata" -U postgres -A trust > /dev/null
 pg_ctl -D "$pgdata" -o "-c listen_addresses='' -c unix_socket_directories=/tmp" -w -l /tmp/pg.log start > /dev/null
@@ -33,4 +42,4 @@ for svc in identity problem submission; do
 done
 printf 'minio_objects\t%s\n' "$(find "$data/minio" -type f | wc -l)" >> "$actual"
 
-compare_counts "$data/counts.tsv" "$actual"
+compare_counts "$data/counts.tsv" "$actual" && [ "$vault_bad" = 0 ]
