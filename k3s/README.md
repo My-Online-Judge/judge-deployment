@@ -1,7 +1,7 @@
 # The stack on K3s
 
 Kustomize: `base/` is what runs, `overlays/local` is k3d on a laptop (mock sandbox, images built by
-`scripts/local-stack.sh build`), `overlays/vps` is the server. The migration plan is
+`scripts/local-stack.sh build`), `overlays/vps` is the server, `overlays/vps-small` the same for 4 vCPU and 8 GB ("A small server"). The migration plan is
 `docs/superpowers/plans/2026-10-28-k3s-migration.md`; the spec it argues from is
 `docs/superpowers/specs/2026-10-28-k3s-judge-pod-spec.md`.
 
@@ -204,6 +204,23 @@ waiting on `submission.requested` (per 3 on `run.requested`). Never to zero (the
   value that is not a number of seconds from 0 to 86400 stops the mock with exit status 2), so records published to
   `submission.requested` build a lag. `kafka-console-producer.sh` in `kafka-0` (the plaintext loopback listener) can publish copies of an
   outbox record (`SELECT convert_from(payload, 'UTF8') FROM t_outbox WHERE topic = 'submission.requested'`) with fresh `submissionId`s.
+
+## A small server (`overlays/vps-small`, `platform-small`)
+
+`overlays/vps` for 4 vCPU and 8 GB. Everywhere this file says `k3s/platform` and `k3s/overlays/vps`, apply `k3s/platform-small` and
+`k3s/overlays/vps-small`, and leave `crd/scaledobjects.keda.sh` out of `wait-for-crds.sh` (name the CRDs: its default list has it). A new
+server needs no `vps-stage1`, which is for the cutover from compose and still has the full sizes.
+
+- **What is off:** KEDA (one judge pod and one run pod, always; a rush waits in the queue), Grafana, Jaeger, the traces and the metrics
+  exporters (`ConsumerLagHigh` never fires; `KafkaConsumerLagging` still does). Prometheus, Alertmanager with Telegram, Vault and the
+  nightly backup stay.
+- **What is smaller** (`small.yaml`): the memory of the four Java services and Kafka, and the CPU a sandbox asks for (its limit stays 2).
+- **Measured** on 2026-12-28 on a throwaway K3s v1.35.5 (arm64 laptop, 4 CPUs, 8 GB, throwaway secrets, the same values applied by hand): 40
+  submissions in C++, Java, Go and Python one second apart, with steady reads, peaked at 5.7 GB for the whole node (6.5 GB with `vps`'s values and
+  KEDA, Grafana and Jaeger off), 5.8 GB with the backup running at the same time; the median verdict took 24 s in that queue. No container
+  was OOM-killed.
+- **Not measured:** an x86_64 server, days of uptime, programs that use their whole memory limit. The memory limits add up to more than 8 GB, so
+  watch `JudgePodOOMKilled` and `free -m`; a bigger server applies `overlays/vps` and `platform` instead.
 
 ## Observability (`base/observability`)
 

@@ -2,7 +2,7 @@
 # The server overlays (sub-project 15): `vps` is the whole stack with the public name and a Let's Encrypt certificate for the edge;
 # `vps-stage1` is the same without the judge pods and KEDA, for the first steps of the cutover (the services run on K3s while compose
 # still judges). The public host and the ACME email are two values in overlays/vps/host.env, copied into the gateway's CORS origin,
-# the certificate and the issuer. Traefik keeps the client's address (the gateway bans by it). Prints descriptions.
+# the certificate and the issuer. `vps-small` is `vps` for 4 vCPU and 8 GB. Traefik keeps the client's address (the gateway bans by it). Prints descriptions.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 yq=mikefarah/yq:4.44.3
@@ -11,18 +11,20 @@ docker --context "$ctx" pull -q "$yq" > /dev/null
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 fail=0
 bad() { echo "FAIL $1"; fail=1; }
-for o in vps vps-stage1; do
+for o in vps vps-stage1 vps-small; do
   if [[ -f k3s/overlays/$o/kustomization.yaml ]] && kubectl kustomize k3s/overlays/$o > "$tmp/$o.yaml" 2> "$tmp/err"; then
     docker --context "$ctx" run --rm -i "$yq" ea '[.]' -o=json < "$tmp/$o.yaml" > "$tmp/$o.json"
   else bad "overlay $o renders: $(head -2 "$tmp/err" 2> /dev/null)"; echo '[]' > "$tmp/$o.json"; fi
 done
 kubectl kustomize k3s/platform > "$tmp/platform.yaml" 2> "$tmp/err" || bad "platform renders: $(head -2 "$tmp/err")"
 docker --context "$ctx" run --rm -i "$yq" ea '[.]' -o=json < "$tmp/platform.yaml" > "$tmp/platform.json"
+kubectl kustomize k3s/platform-small > "$tmp/platform-small.yaml" 2> "$tmp/err" || bad "platform-small renders: $(head -2 "$tmp/err")"
+docker --context "$ctx" run --rm -i "$yq" ea '[.]' -o=json < "$tmp/platform-small.yaml" > "$tmp/platform-small.json"
 
 python3 - "$tmp" <<'PY' || fail=1
 import json, re, sys
 tmp = sys.argv[1]
-vps, stage1, platform = (json.load(open(f"{tmp}/{n}.json")) for n in ("vps", "vps-stage1", "platform"))
+vps, stage1, small, platform, platform_small = (json.load(open(f"{tmp}/{n}.json")) for n in ("vps", "vps-stage1", "vps-small", "platform", "platform-small"))
 failed = False
 def ok(m): print("ok   " + m)
 def bad(m):
@@ -70,6 +72,28 @@ for label, objs in (("vps", vps), ("vps-stage1", stage1)):
 # 8 vCPU: the stack and the add-ons ask for about 2, each judge or run pod for 1.1, so five pods fit and a sixth would stay Pending
 ceilings = {n: find(vps, "ScaledObject", n)["spec"]["maxReplicaCount"] for n in ("judge", "run-judge")}
 check(ceilings == {"judge": 3, "run-judge": 2}, "vps: at most three judge pods and two run pods", str(ceilings))
+
+# vps-small: vps without the scalers, for 4 vCPU and 8 GB
+scalers = {("ScaledObject", "judge"), ("ScaledObject", "run-judge"), ("TriggerAuthentication", "keda-kafka")}
+check(ids(vps) - ids(small) == scalers and ids(small) <= ids(vps), "vps-small is vps without KEDA's objects, and nothing else added or removed", str(ids(vps) ^ ids(small)))
+check(ids(platform) - ids(platform_small) == {("HelmChart", "keda"), ("Service", "kafka"), ("Namespace", "keda")} and ids(platform_small) <= ids(platform),
+      "platform-small is the platform without KEDA", str(ids(platform) ^ ids(platform_small)))
+workloads = {o["metadata"]["name"]: o for o in small if o["kind"] in ("Deployment", "StatefulSet")}
+off = {n for n, o in workloads.items() if o["spec"].get("replicas") == 0}
+check(off == {"grafana", "jaeger", "identity-db-exporter", "problem-db-exporter", "submission-db-exporter", "redis-exporter", "kafka-exporter"},
+      "vps-small: Grafana, Jaeger and the exporters are off; Prometheus and Alertmanager stay", str(off))
+check(all(workloads[n]["spec"].get("replicas", 1) == 1 for n in ("judge", "run-judge")), "vps-small: one judge pod and one run pod")
+def running(o):
+    s = o["spec"]["template"]["spec"]
+    return s["containers"] + [c for c in s.get("initContainers", []) if c.get("restartPolicy") == "Always"]
+def amount(q): return float(q[:-1]) / 1000 if q.endswith("m") else float(q[:-2]) * {"Mi": 1, "Gi": 1024}[q[-2:]] if q[-1] == "i" else float(q)
+asked = {r: sum(amount(c["resources"]["requests"][r]) for n, o in workloads.items() if n not in off for c in running(o)) for r in ("cpu", "memory")}
+check(asked["cpu"] <= 3 and asked["memory"] <= 5120, "vps-small: the pods ask for at most 3 CPU and 5 GiB, so they schedule on 4 vCPU and 8 GB beside K3s", str(asked))
+def env_of(o, i=0): return {e["name"]: e.get("value") for e in o["spec"]["template"]["spec"]["containers"][i]["env"]}
+for n in ("identity-service", "problem-service", "submission-service", "api-gateway"):
+    base = env_of(find(vps, "Deployment", n))["JAVA_TOOL_OPTIONS"]
+    check(env_of(workloads[n])["JAVA_TOOL_OPTIONS"] == base.replace("-javaagent:/otel/opentelemetry-javaagent.jar ", "") != base, f"vps-small: {n} runs with vps's JVM options, minus the tracing agent")
+check(not any(e["name"] == "OTEL_EXPORTER_OTLP_ENDPOINT" for n in ("judge", "run-judge") for c in running(workloads[n]) for e in c.get("env", [])), "vps-small: the workers do not trace to the absent Jaeger")
 
 # Traefik keeps the client's address: the gateway bans and counts by it, and K3s's service load balancer would otherwise hide it
 cfg = find(platform, "HelmChartConfig", "traefik")

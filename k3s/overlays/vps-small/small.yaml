@@ -1,0 +1,127 @@
+# The memory and CPU of overlays/vps-small. JAVA_TOOL_OPTIONS is the base's without the OpenTelemetry agent (tests/k3s-vps.test.sh compares them):
+# Jaeger is off, so the agent would only take memory.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: identity-service
+spec:
+  template:
+    spec:
+      containers:
+        - name: identity-service
+          env:
+            - name: JAVA_TOOL_OPTIONS
+              value: "-XX:MaxRAMPercentage=50.0 -XX:+UseSerialGC -Djava.security.properties=/opt/oj/jvm-dns.security -Dnetworkaddress.cache.ttl=1"
+          resources:
+            requests:
+              memory: 256Mi
+            limits:
+              memory: 512Mi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: problem-service
+spec:
+  template:
+    spec:
+      containers:
+        - name: problem-service
+          env:
+            - name: JAVA_TOOL_OPTIONS
+              value: "-XX:MaxRAMPercentage=50.0 -XX:+UseSerialGC -Djava.security.properties=/opt/oj/jvm-dns.security -Dnetworkaddress.cache.ttl=1"
+          resources:
+            requests:
+              memory: 320Mi
+            limits:
+              memory: 640Mi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: submission-service
+spec:
+  template:
+    spec:
+      containers:
+        - name: submission-service
+          env:
+            - name: JAVA_TOOL_OPTIONS
+              value: "-XX:MaxRAMPercentage=50.0 -XX:+UseSerialGC -Djava.security.properties=/opt/oj/jvm-dns.security -Dnetworkaddress.cache.ttl=1"
+          resources:
+            requests:
+              memory: 320Mi
+            limits:
+              memory: 640Mi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: api-gateway
+spec:
+  template:
+    spec:
+      containers:
+        - name: api-gateway
+          env:
+            - name: JAVA_TOOL_OPTIONS
+              value: "-XX:MaxRAMPercentage=50.0 -XX:+UseSerialGC -Djava.security.properties=/opt/oj/jvm-dns.security -Dnetworkaddress.cache.ttl=1"
+          resources:
+            requests:
+              memory: 224Mi
+            limits:
+              memory: 448Mi
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: kafka
+spec:
+  template:
+    spec:
+      containers:
+        - name: kafka
+          env:
+            - name: KAFKA_HEAP_OPTS
+              value: "-Xmx256M -Xms256M"
+          resources:
+            requests:
+              memory: 384Mi
+            limits:
+              memory: 640Mi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: judge
+spec:
+  template:
+    spec:
+      initContainers:
+        - name: sandbox
+          resources:
+            requests:
+              cpu: 500m   # two sandboxes at the base's 1 CPU do not fit 4 vCPU beside the rest; the limit stays 2
+      containers:
+        - name: worker
+          env:
+            - name: OTEL_EXPORTER_OTLP_ENDPOINT   # unset, the worker does not trace
+              $patch: delete
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: run-judge
+spec:
+  template:
+    spec:
+      initContainers:
+        - name: sandbox
+          resources:
+            requests:
+              cpu: 500m   # two sandboxes at the base's 1 CPU do not fit 4 vCPU beside the rest; the limit stays 2
+      containers:
+        - name: worker
+          env:
+            - name: OTEL_EXPORTER_OTLP_ENDPOINT   # unset, the worker does not trace
+              $patch: delete

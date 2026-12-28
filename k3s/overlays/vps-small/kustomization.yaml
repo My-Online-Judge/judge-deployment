@@ -1,0 +1,36 @@
+# overlays/vps for a server with 4 vCPU and 8 GB: one judge pod and one run pod that do not scale, no Grafana, Jaeger or metrics exporters,
+# no tracing, and smaller heaps (small.yaml). Prometheus, Alertmanager, Vault and the backup stay. Its platform is k3s/platform-small.
+# What it costs and what was measured: k3s/README.md "A small server".
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../vps
+replicas:
+  - {name: grafana, count: 0}
+  - {name: jaeger, count: 0}
+  - {name: identity-db-exporter, count: 0}
+  - {name: problem-db-exporter, count: 0}
+  - {name: submission-db-exporter, count: 0}
+  - {name: redis-exporter, count: 0}
+  - {name: kafka-exporter, count: 0}
+patches:
+  - path: small.yaml
+  # without a scaler a Deployment that sets no `replicas` runs one pod
+  - patch: |-
+      $patch: delete
+      apiVersion: keda.sh/v1alpha1
+      kind: ScaledObject
+      metadata:
+        name: judge
+  - patch: |-
+      $patch: delete
+      apiVersion: keda.sh/v1alpha1
+      kind: ScaledObject
+      metadata:
+        name: run-judge
+  - patch: |-
+      $patch: delete
+      apiVersion: keda.sh/v1alpha1
+      kind: TriggerAuthentication
+      metadata:
+        name: keda-kafka
