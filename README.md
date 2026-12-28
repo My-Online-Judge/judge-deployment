@@ -136,6 +136,8 @@ What is different from the server stack:
   both platforms to Docker Hub (`linux/amd64` and `linux/arm64`; the one tested and Trivy-scanned in CI is the amd64 build, and the push builds it again).
 - `build` refuses when a service's pom pins an `oj-common` version other than the sibling checkout's: each Dockerfile compiles
   the checkout, so the image could not be built.
+- **Mail** goes to smtp4dev, which delivers nothing and shows every message on `http://127.0.0.1:5080` (`smtp4dev.env`). On a
+  server set the `OJ_MAIL_*` lines of `.env.identity` to any SMTP server (examples in `.env.identity.example`).
 - `smoke` leaves its problem (`smoke-a-plus-b`) and submissions in the local database.
 
 ## TLS everywhere (sub-project 10)

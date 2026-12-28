@@ -2,7 +2,24 @@
 #
 # MinIO's console (127.0.0.1:9001) is an operator UI nothing here needs, and 9001 is a port other dev tools commonly
 # hold; only the S3 API stays published.
+#
+# smtp4dev catches the mail identity-service sends (password reset links) and shows it on http://127.0.0.1:5080. It
+# delivers nothing. The page has no login, so it stays on loopback, and only the local stack runs it.
 services:
   minio:
     ports: !override
       - "127.0.0.1:9000:9000"
+
+  identity-service:
+    env_file: !override
+      - smtp4dev.env
+      - .env.identity
+
+  smtp4dev:
+    image: rnwood/smtp4dev:3.21.2@sha256:5f0564ecfb6b77c59987e8186a197efb408f61d64a7637b5ed4525aa45519933
+    container_name: oj-smtp4dev
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:5080:80"
+    mem_limit: 384m
+    networks: [oj-net]

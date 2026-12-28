@@ -11,7 +11,7 @@ ok() { echo "ok   $1"; }
 bad() { echo "FAIL $1"; fail=1; }
 
 envfiles=(.env .env.identity-db .env.identity .env.problem .env.submission)
-for f in .env*.example; do cp "$f" "$tmp/$f"; done
+for f in .env*.example smtp4dev.env; do cp "$f" "$tmp/$f"; done
 all_env() { for f in "${envfiles[@]}"; do cat "$tmp/$f"; done; }
 OJ_DEPLOY_DIR=$tmp bash "$script" env > "$tmp/first.log"
 missing=$(for f in "${envfiles[@]}"; do [[ -f $tmp/$f ]] || echo "$f"; done)
@@ -57,6 +57,16 @@ import json, sys
 print(sorted((p["host_ip"], int(p["published"])) for p in json.load(sys.stdin)["services"]["minio"]["ports"]))')
 if [[ $ports == "[('127.0.0.1', 9000)]" ]]; then ok "with docker-compose.local.yml MinIO publishes only 127.0.0.1:9000"
 else bad "MinIO ports with the local override: $ports"; fi
+# Mail: caught by smtp4dev, whose page has no login and so stays on loopback; .env.identity (read last) can name another server.
+mail=$(docker compose --project-directory "$tmp" -f "$PWD/docker-compose.yml" -f "$PWD/docker-compose.mock.yml" \
+  -f "$PWD/docker-compose.local.yml" config --no-env-resolution --format json | python3 -c '
+import json, os, sys
+s = json.load(sys.stdin)["services"]
+files = [os.path.basename(f["path"] if isinstance(f, dict) else f) for f in s["identity-service"]["env_file"]]
+print([(p["host_ip"], int(p["published"])) for p in s["smtp4dev"]["ports"]], files)')
+if [[ $mail == "[('127.0.0.1', 5080)] ['smtp4dev.env', '.env.identity']" ]]; then ok "smtp4dev is on loopback only, and .env.identity overrides its settings"
+else bad "smtp4dev ports and identity-service env files with the local override: $mail"; fi
+if grep -q smtp4dev docker-compose.yml; then bad "the server's compose file runs smtp4dev"; else ok "the server's compose file has no smtp4dev"; fi
 # the smoke test can aim at the K3s stack: OJ_SMOKE_BASE (default https://localhost) and OJ_SMOKE_CA (default compose's CA)
 if grep -q 'local base=${OJ_SMOKE_BASE:-https://localhost}' scripts/local-stack.sh && grep -q 'ca=${OJ_SMOKE_CA:-pki/out/ca/ca.crt}' scripts/local-stack.sh; then ok "smoke honours OJ_SMOKE_BASE and OJ_SMOKE_CA, with compose's address and CA as the defaults"
 else bad "smoke does not take OJ_SMOKE_BASE / OJ_SMOKE_CA"; fi

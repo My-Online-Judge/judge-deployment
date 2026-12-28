@@ -10,6 +10,7 @@
 #   scripts/local-stack.sh down [--volumes]   stop it; --volumes also deletes the databases and every upload
 #
 # https://localhost is the portal and the API (`pki/out/ca/ca.crt` is the CA to trust); the root admin is `admin`.
+# http://127.0.0.1:5080 shows the mail the stack sent (smtp4dev; nothing is delivered).
 # Without observability: Prometheus, Grafana, Alertmanager and the exporters read the Linux host and run on a server.
 # `init` keeps what exists, so it is safe to run again. Nothing here edits a tracked file.
 #
@@ -33,7 +34,7 @@ cd "$dep"
 compose=(docker compose -f docker-compose.yml -f docker-compose.mock.yml -f docker-compose.local.yml)
 # The stack minus prometheus, alertmanager, grafana, cadvisor, node-exporter and the db/redis/kafka exporters.
 services=(edge judge-portal api-gateway identity-service problem-service submission-service
-  judge-worker run-worker judge-server judge-server-2 jaeger)
+  judge-worker run-worker judge-server judge-server-2 jaeger smtp4dev)
 java_services=(identity-service problem-service submission-service api-gateway)
 ca=${OJ_SMOKE_CA:-pki/out/ca/ca.crt}   # OJ_SMOKE_CA: the CA that signed the edge, when smoke aims at another stack
 
