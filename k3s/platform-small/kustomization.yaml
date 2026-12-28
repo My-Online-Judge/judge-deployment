@@ -1,0 +1,26 @@
+# k3s/platform without KEDA, for overlays/vps-small: its judge pods do not scale, and KEDA may use up to 0.9 GiB.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../platform
+patches:
+  - patch: |-
+      $patch: delete
+      apiVersion: helm.cattle.io/v1
+      kind: HelmChart
+      metadata:
+        name: keda
+        namespace: kube-system
+  - patch: |-
+      $patch: delete
+      apiVersion: v1
+      kind: Service
+      metadata:
+        name: kafka
+        namespace: keda
+  - patch: |-
+      $patch: delete
+      apiVersion: v1
+      kind: Namespace
+      metadata:
+        name: keda

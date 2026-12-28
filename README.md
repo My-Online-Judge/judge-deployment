@@ -617,7 +617,8 @@ The mock (`judge-server mock`) also reads `MOCK_SLOW_SECONDS` (default 3, set in
 
 The worker's deadline for one `Judge` call is `min(JUDGE_TIMEOUT_SECONDS (30) + cases x 3 x max_cpu_time (seconds, rounded up) +
 SPJ_COMPILE_ALLOWANCE_SECONDS (20, only when the problem has a checker), JUDGE_TIMEOUT_MAX_SECONDS (300))`; a Run's `cases` is its
-inline count. The worst stretch without a Kafka poll is then MinIO 3 x 60 s plus two sandboxes x 300 s = 780 s, which is why
+inline count. A submission's compile may take 3 s of CPU and 20 s of wall clock (submission-service, `JudgeService`; it was 5 s, which failed a
+correct program when the sandbox had just started and its disk was cold), inside the 30. The worst stretch without a Kafka poll is then MinIO 3 x 60 s plus two sandboxes x 300 s = 780 s, which is why
 `MAX_POLL_INTERVAL_MS` is the worker's new default, 900000 (15 minutes), and compose does not set it; a third sandbox adds up to 300 s and needs
 it raised. `judge-worker` and `run-worker` have `stop_grace_period: 6m` (one 300 s judgement plus the publish; K3s: `terminationGracePeriodSeconds: 360`).
 
