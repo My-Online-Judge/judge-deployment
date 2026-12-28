@@ -897,25 +897,30 @@ step is 600 s); this is a limit to remember when adding a longer one.
 identity-service counts failed password logins in Redis (the pair and the account count a login before its password is
 checked, so a burst of guesses cannot get past them):
 
-- per (username, IP) pair: 5 failures in 5 minutes lock that pair for 15 minutes (keys `oj:rl:login:pair:<username>|<ip>`);
+- per (username, IP) pair: 5 failures in 5 minutes lock that pair for 5 minutes (keys `oj:rl:login:pair:<username>|<ip>`);
   the 4th and 5th failures also wait 2 s and 4 s;
-- per account: 50 failures in an hour lock the username for 15 minutes, from any address (`oj:rl:login:account:<username>`);
-- per IP: 30 failures in 5 minutes lock every login from that address for 15 minutes, correct passwords included
-  (`oj:rl:login:ip:<ip>`). Only failures count toward it: correct logins never do, however many arrive at once;
+- per account: 50 failures in an hour shut the account for an hour to every browser that never signed in to it
+  (`oj:rl:login:account:<username>`). The account is never disabled;
+- per IP: 30 failures in 5 minutes ban the address from the whole API until an admin lifts the ban on the Security page
+  (`oj:rl:login:ip:<ip>`; a private address is locked for 5 minutes, never banned). Only failures count toward it: correct logins never do, however many arrive at once;
+- a browser that signed in to an account before (HttpOnly cookie `trustedDevice`, 180 days) is counted alone: 5
+  failures lock only that browser for 5 minutes (`oj:rl:login:device:<hash>`), and what strangers do to the account does
+  not reach it. A password change or reset cancels every such cookie;
 - `PUT /users/me/password`: the check takes a place before the current password is checked, 5 places per 5 minutes per
   user (`pwchange:<user id>`), so parallel guesses cannot all reach the password check. The sixth request is the single
-  probe and everything after it gets `429`. A 5th wrong current password locks password changes for 15 minutes. A
+  probe and everything after it gets `429`. A 5th wrong current password locks password changes for 5 minutes. A
   success, or an outcome that says nothing about the current password (`PASSWORD_UNCHANGED`, `PASSWORD_INVALID`), hands
   its place back.
 
-Known limits, both the spec's values for sub-project 12 and a follow-up: a lab behind one NAT address shares the IP
-limit, so 30 wrong passwords from the whole lab within 5 minutes lock every login from it for 15 minutes; and anyone can
-keep one account locked by sending wrong passwords for it (50 an hour is enough). An account also counts its logins
+Known limits: a lab behind one NAT address shares the IP limit, so 30 wrong passwords from the whole lab within 5 minutes
+**ban the whole lab** until an admin lifts it; trusted browsers behind a banned address are refused with it, the admin's
+too (lift the ban from another network); and while someone attacks an account, a new browser waits up to an hour for its
+first password login to it (Google sign-in and trusted browsers still work). An account also counts its logins
 still in flight, so more than 50 simultaneous logins to one shared account (a class on a demo account) get `429` with
-`Retry-After: 2` until the one attempt let past the limit has been checked, and a wrong password among them locks the
-account for 15 minutes. As correct logins do not count toward the IP limit, it is decided after the password check: a
+`Retry-After: 2` until the one attempt let past the limit has been checked, and a wrong password among them shuts the
+account to new browsers for an hour. As correct logins do not count toward the IP limit, it is decided after the password check: a
 burst of parallel guesses against many different usernames from one address gets a password check each until the 30th
-failure locks the address, as before sub-project 12 (the pair and account limits still bound each account).
+failure bans the address, as before sub-project 12 (the pair and account limits still bound each account).
 
 For a lab or a contest, raise the limits before the session in `.env.identity`: `OJ_LOGIN_IP_LIMIT` (default 30; for
 example `OJ_LOGIN_IP_LIMIT=300` for a hall of 150 behind one address) and `OJ_LOGIN_ACCOUNT_LIMIT` (default 50; for a
@@ -923,7 +928,8 @@ shared account), then `docker compose up -d --no-deps identity-service` to recre
 identity-service refuses to start with a lower value (0 included) and names the variable in the error. To relax the
 limits for a contest, raise them; there is no setting that turns them off.
 
-There is **no admin endpoint** to clear a lock. A lock ends by itself after 15 minutes. To clear one earlier, delete both
+An address's ban is lifted on the Security page (Bans). There is **no admin endpoint** to clear a lock: it ends by itself
+after 5 minutes, an account's after an hour. To clear one earlier, delete both
 the lock key and the counter of the same suffix in Redis (with only the lock gone, a counter over its limit locks the
 key again at the next attempt, or for an address at the next failure), for example for the pair `alice|10.0.0.5`:
 
@@ -934,6 +940,13 @@ docker exec oj-redis redis-cli --tls --cacert /etc/oj/tls/ca.crt --cert /etc/oj/
 
 For an account use `oj:rl:lock:account:<username>` and `oj:rl:login:account:<username>`; for an address,
 `oj:rl:lock:ip:<ip>` and `oj:rl:login:ip:<ip>`. Redis fails open: while it is down, no limit applies.
+
+### Messages to the admins
+
+"Contact an admin" (the site's footer and the admin login page) sends `POST /api/v1/contact`, the one request the gateway
+lets a banned client make. Each address may send 3 an hour (`oj:rl:contact:<ip>`; refused while Redis is down). Admins
+read and settle them on the Security page, tab Messages. The alert `ContactMessageWaiting` tells Telegram that a message
+waits, never what it says; it repeats every 4 hours until all are marked as handled.
 
 ### Sessions (sub-project 12)
 
