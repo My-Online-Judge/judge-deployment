@@ -80,6 +80,8 @@ Anti-goals (a build that does these has failed even if it "works")
   10 s CPU / 20 s real.
 - Bundle (`TestCaseBundleBuilder`): files `N.in`, `N.out`, `info` = `{test_case_number, spj, [spj_version],
   test_cases: {"N": {input_name, input_size, output_name, output_size, output_md5, stripped_output_md5}}}`.
+  A problem with points adds `points` and, for a test in a subtask, `subtask` to each entry (2026-12-30). The sandbox
+  ignores both: the worker scores from them.
   `stripped_output_md5` is the md5 of the output with trailing whitespace stripped (`comparedOutput`).
 - Response the worker understands (`handler.py`, `verdict.py`): `{"err": null, "data": [case...]}` with
   `case = {cpu_time, real_time, memory, signal, exit_code, error, result, test_case, output_md5, output}`;
