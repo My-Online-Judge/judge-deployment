@@ -657,10 +657,27 @@ address and the `Peer name judge-server is not in peer certificate` text are in 
 `fix(dispatcher): re-resolve the sandbox address within a second ...` (it sets `grpc.dns_min_time_between_resolutions_ms=1000`) the stale
 address lasts about a second instead of over a minute: trim this note to that second and keep the order (sandboxes first, then workers).
 
+### Checkers: the answer file and testlib
+
+A checker runs as `<checker> <input> <user output> <answer>` and may include `testlib.h`, which the sandbox image has (the rules are in
+`judge-server`'s README, "Checkers"). To deploy it on a stack that runs without it:
+
+1. **`judge-server` and `judge-worker` first, in either order.** Checkers already uploaded keep working.
+2. **Then `submission-service`,** which sends the third argument. Before it, a testlib checker makes every submission a System Error; after it,
+   a checker that refuses to run unless `argc == 3` does, so change such a checker to accept 4.
+3. **Bundles the old worker installed** keep expected outputs that a checker cannot read. This only matters for a problem that already
+   had a checker which reads the answer file: uploading or replacing a checker makes a new bundle. To open them in place (K3s needs nothing,
+   a new pod starts with an empty cache):
+
+   ```bash
+   docker compose exec judge-worker sh -c 'for i in /test_case/*/info; do d=${i%/info}
+     if grep -q "\"spj\" *: *true" "$i"; then chgrp 12003 "$d"/*.out && chmod 640 "$d"/*.out; fi; done'
+   ```
+
 ### Parity and memory
 
 `scripts/parity-run.sh` is the check of spec sections 9.3 and 9.4. It submits every program of `../judge-server/testdata/corpus` (the eight
-languages, plus the five checker programs one after the other on one problem, `parity-checker`) through the HTTPS gateway as the test users
+languages, plus the six checker programs one after the other on one problem, `parity-checker`) through the HTTPS gateway as the test users
 `parity_1`..`parity_8`, polls each verdict and prints one line per program, `lang file expected got cases=...`, with `expected` from
 `corpus.json`. It creates what it needs when absent (the users, with a random password each run, and the problems `parity-sum-128`,
 `parity-sum-java` at 256 MiB, `parity-checker`, `parity-sum-20`) and exits 1 on a verdict that differs from the corpus and is not listed in
@@ -765,8 +782,9 @@ two languages (step 3) so no new ones arrive; do not rejudge JavaScript or PHP s
    one of them alone conflicts or leaves a half-state.
 2. **Workers.** The gRPC worker cannot talk to qduoj: run the worker image of the tag before the cut-over (the shas pinned in Cut-over),
    `OJ_WORKER_TAG=<previous tag> docker compose up -d --no-build judge-worker run-worker` (build or pull it first).
-3. **submission-service.** Its previous tag is optional: `V10` (Python 3 compiles to `solution.pyc`) works on qduoj as well and needs no
-   rollback; pin `OJ_SUBMISSION_TAG` to the earlier image only if you want its code back. `V11` has already run and stays run, whichever tag is
+3. **submission-service.** Pin `OJ_SUBMISSION_TAG` to an image from before the checkers' answer file ([Checkers](#checkers-the-answer-file-and-testlib)):
+   qduoj fails on the `{answer_file_path}` a newer one sends, so every problem with a checker would end as SYSTEM_ERROR. Its database needs no
+   rollback: `V10` (Python 3 compiles to `solution.pyc`) works on qduoj as well. `V11` has already run and stays run, whichever tag is
    deployed, and it offers JavaScript and PHP, which the qduoj image cannot judge. Disable them by hand (takes effect at once, nothing caches the
    language list):
 

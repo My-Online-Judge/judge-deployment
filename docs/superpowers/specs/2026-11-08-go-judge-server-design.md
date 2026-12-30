@@ -67,7 +67,7 @@ Anti-goals (a build that does these has failed even if it "works")
   `spj_version`, `spj_config{exe_name, command, seccomp_rule}`, `spj_compile_config{src_name, exe_name, max_cpu_time,
   max_real_time, max_memory, compile_command, env[]}`, `spj_src`.
 - Placeholders in commands: `{src_path}`, `{exe_path}`, `{exe_dir}`, and in the checker command `{in_file_path}`,
-  `{user_out_file_path}`. Commands are split on single spaces (qduoj's `split(" ")`), no shell.
+  `{user_out_file_path}`, `{answer_file_path}` (added 2026-12-30). Commands are split on single spaces (qduoj's `split(" ")`), no shell.
 - Rows in `t_languages` (V2, V3, V9) are the only source of commands. They name literal binaries: `/usr/bin/gcc`,
   `/usr/bin/g++`, `/usr/bin/javac`, `/usr/bin/java`, `/usr/bin/python`, `/usr/bin/python3`, `/usr/bin/go`,
   `/usr/bin/node`, `/usr/bin/php`. The Python 3 row's `exe_name` is `__pycache__/solution.cpython-36.pyc`. The Java
@@ -76,7 +76,7 @@ Anti-goals (a build that does these has failed even if it "works")
 - `JudgeService` (submission-service) marks `java` and `go` as `memory_limit_check_only = 1` (`javascript` joins them
   with the cut-over, §5.3); sets compile env for Go
   (`GOCACHE=/tmp`, `GOPATH=/root/go`) and run env (`GODEBUG=madvdontneed=1`); checker constants: exe `spj-{spj_version}`,
-  source `spj-{spj_version}.cpp`, command `{exe_path} {in_file_path} {user_out_file_path}`, seccomp `c_cpp`, compile
+  source `spj-{spj_version}.cpp`, command `{exe_path} {in_file_path} {user_out_file_path} {answer_file_path}`, seccomp `c_cpp`, compile
   10 s CPU / 20 s real.
 - Bundle (`TestCaseBundleBuilder`): files `N.in`, `N.out`, `info` = `{test_case_number, spj, [spj_version],
   test_cases: {"N": {input_name, input_size, output_name, output_size, output_md5, stripped_output_md5}}}`.
@@ -218,7 +218,10 @@ the forced `hostname: judge-server` once they set it. The worker must raise gRPC
   stderr are captured). **Intended divergence from qduoj**, which points stderr at the same file as stdout, so a stray debug
   print to stderr is WA today.
 - Checker: compiled once per sandbox per `spj_version` into a cache dir and reused; run as
-  `exe in_file user_out_file`; exit 0 → AC, exit 1 → WA, anything else → `error = -11` (SPJ_ERROR, i.e. SYSTEM_ERROR).
+  `exe in_file user_out_file answer_file`; exit 0 → AC, exit 1 → WA, anything else → `error = -11` (SPJ_ERROR, i.e. SYSTEM_ERROR).
+  **Decided 2026-12-30:** every checker gets the answer file (the expected output) as its third argument. A checker that
+  includes `testlib.h`, which the image has, may also exit 2 (presentation error) → WA, and is not run on a Run's case without
+  an expected output (→ AC, "it ran"). Partial points (testlib's exit 7) stay a SYSTEM_ERROR.
   Checker run limits: CPU = 3 × the case's `max_cpu_time`, memory 1 GiB virtual, as qduoj.
 - `max_real_time` for a run = 3 × `max_cpu_time`.
 - `memory_limit_check_only`: no `RLIMIT_AS`; the MLE check on `ru_maxrss` still applies.
