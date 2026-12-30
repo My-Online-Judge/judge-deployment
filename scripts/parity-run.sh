@@ -74,11 +74,11 @@ PROBLEMS = {
 }
 # --latency-worst: over the CPU limit on every case (the volatile counter keeps the loop from being optimised away).
 WORST_SOURCE = "int main() { volatile unsigned long x = 0; for (;;) x++; }\n"
-# The checker set (TestEngineCheckerCorpus): checker program, submission, expected status. spj_crash and spj_ce are system
+# The checker set (TestEngineCheckerCorpus, TestEngineTestlibChecker): checker program, submission, expected status. spj_crash and spj_ce are system
 # errors: a crashing checker is a failed case, a checker that does not compile fails the whole submission.
 CHECKERS = [
     ("ok.cpp", "ac.cpp", 0), ("wa.cpp", "ac.cpp", -1), ("spj.cpp", "ac.cpp", 0), ("spj.cpp", "wa.cpp", -1),
-    ("spj_crash.cpp", "ac.cpp", 5), ("spj_ce.cpp", "ac.cpp", 5),
+    ("spj_crash.cpp", "ac.cpp", 5), ("spj_ce.cpp", "ac.cpp", 5), ("testlib.cpp", "ac.cpp", 0), ("testlib.cpp", "wa.cpp", -1),
 ]
 
 
